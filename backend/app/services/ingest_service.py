@@ -98,7 +98,7 @@ class IngestService:
     ) -> IngestResult:
         """解析 Markdown，逐批向量化写入 LanceDB，并覆盖同一来源的旧数据。"""
         chunks = MarkdownChunker(md_path).chunk()
-        source = str(Path(md_path).expanduser().resolve())
+        source = Path(md_path).expanduser().name
 
         total = len(chunks)
         written = 0
@@ -207,5 +207,5 @@ class IngestService:
 
 
 def _chunk_id(source: str, index: int) -> str:
-    """由来源路径与块序号生成稳定主键，重复入库结果一致。"""
+    """由来源文件名与块序号生成稳定主键，重复入库结果一致。"""
     return f"{source}#{index}"
