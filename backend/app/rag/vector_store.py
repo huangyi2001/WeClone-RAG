@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ import pyarrow as pa
 
 from app.config import PROJECT_ROOT, Configuration, get_configuration
 
-__all__ = ["LanceVectorStore", "VectorRecord"]
+__all__ = ["LanceVectorStore", "OptimizeResult", "VectorRecord"]
 
 VECTOR_COLUMN = "vector"
 
@@ -52,6 +53,20 @@ class VectorRecord:
             "source": self.source,
             "chunk_index": self.chunk_index,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class OptimizeResult:
+    """表执行 optimize 前后的碎片数量与占用空间统计。"""
+
+    table: str
+    rows: int
+    fragments_before: int
+    fragments_after: int
+    small_fragments_before: int
+    small_fragments_after: int
+    bytes_before: int
+    bytes_after: int
 
 
 class LanceVectorStore:
@@ -112,7 +127,7 @@ class LanceVectorStore:
         return table
 
     def delete_source(self, source: str) -> None:
-        """删除某个来源（文件绝对路径）的全部旧记录。"""
+        """删除某个来源（文件名）的全部旧记录。"""
         table = self.ensure_table()
         table.delete(f"source = '{_escape_filter(source)}'")
 
@@ -130,11 +145,34 @@ class LanceVectorStore:
         self.delete_source(source)
         return self.add_records(records)
 
+    def exists(self) -> bool:
+        """判断表是否已存在。"""
+        return self.db.table_exists([self.table_name])
+
     def count(self) -> int:
         """返回表内记录总数，表不存在时返回 0。"""
         if not self.db.table_exists([self.table_name]):
             return 0
         return self.db.open_table(self.table_name).count_rows()
+
+    def optimize(self, *, cleanup_older_than: timedelta | None = None) -> OptimizeResult:
+        """合并小碎片并清理旧数据文件，返回优化前后的碎片与体积统计。"""
+        table = self.ensure_table()
+        before = table.stats()
+        table.optimize(cleanup_older_than=cleanup_older_than)
+        after = table.stats()
+        before_fragments = before.get("fragment_stats") or {}
+        after_fragments = after.get("fragment_stats") or {}
+        return OptimizeResult(
+            table=self.table_name,
+            rows=int(after.get("num_rows", 0)),
+            fragments_before=int(before_fragments.get("num_fragments", 0)),
+            fragments_after=int(after_fragments.get("num_fragments", 0)),
+            small_fragments_before=int(before_fragments.get("num_small_fragments", 0)),
+            small_fragments_after=int(after_fragments.get("num_small_fragments", 0)),
+            bytes_before=int(before.get("total_bytes", 0)),
+            bytes_after=int(after.get("total_bytes", 0)),
+        )
 
     def source_stats(self) -> dict[str, int]:
         """按来源统计记录条数。"""
