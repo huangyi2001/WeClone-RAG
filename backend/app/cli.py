@@ -4,6 +4,7 @@
 
     python3 backend/app/cli.py ingest "/path/to/xxx.md"
     python3 backend/app/cli.py ingest "/path/to/markdown_dir"
+    python3 backend/app/cli.py rag_query "金渐成怎么看财富"
     python3 backend/app/cli.py stats
 
 目录模式会递归处理所有 ``.md`` 文件，成功一个移动一个到
@@ -24,6 +25,7 @@ import typer
 from app.rag.embedding import EmbeddingError
 from app.rag.vector_store import LanceVectorStore
 from app.services.ingest_service import DirectoryIngestResult, IngestResult, IngestService
+from app.services.rag_service import RagHit, RagService
 
 cli = typer.Typer(add_completion=False, help="WeClone-RAG 命令行工具")
 
@@ -123,6 +125,36 @@ def _ingest_directory(
     _echo_directory_result(result)
     if result.failed:
         raise typer.Exit(code=1)
+
+
+@cli.command("rag_query")
+def rag_query(
+    query: str = typer.Argument(..., help="要在向量库中检索的查询文本"),
+    top_k: int = typer.Option(5, "--top-k", "-k", min=1, max=50, help="返回结果条数"),
+) -> None:
+    """把查询文本向量化，在 LanceDB 中检索并打印最相近的知识块。"""
+    service = RagService()
+    typer.echo(f"查询: {query}")
+    try:
+        hits = service.search(query, top_k=top_k)
+    except (EmbeddingError, ValueError, OSError) as exc:
+        typer.echo(f"查询失败: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if not hits:
+        typer.echo(f"没有检索到结果，请先确认向量库 {service.store.uri} / {service.store.table_name} 已入库数据")
+        return
+    _echo_hits(hits)
+
+
+def _echo_hits(hits: list[RagHit]) -> None:
+    """格式化打印检索结果：序号、距离、元数据、正文与来源。"""
+    for rank, hit in enumerate(hits, start=1):
+        typer.echo(f"\n[{rank}] 距离: {hit.distance:.4f}")
+        typer.echo(f"  标题: {hit.title} | 作者: {hit.author} | 时间: {hit.time}")
+        typer.echo(f"  正文: {hit.text}")
+        typer.echo(f"  来源: {hit.source}#{hit.chunk_index}")
+    typer.echo(f"\n共返回 {len(hits)} 条结果")
 
 
 @cli.command()
