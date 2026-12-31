@@ -1,8 +1,8 @@
 """腾讯云 TokenHub 向量接口客户端。
 
 接口遵循 OpenAI 兼容协议：``POST {base_url}/embeddings``，请求体
-``{"model": ..., "input": [...]}``，响应 ``data[].embedding``。文本按配置的
-批大小分批请求，并保持与输入一致的顺序。
+``{"model": ..., "input": [...], "encoding_format": "float"}``（腾讯云网关要求显式指定
+float），响应 ``data[].embedding``。文本按配置的批大小分批请求，并保持与输入一致的顺序。
 """
 
 from __future__ import annotations
@@ -53,22 +53,58 @@ class EmbeddingClient:
         return vectors
 
     def _embed_batch(self, client: httpx.Client, batch: list[str]) -> list[list[float]]:
-        """请求单个批次并校验返回数量与维度，失败时按配置重试。"""
+        """请求单个批次并校验返回数量与维度，仅对网络错误与 408/429/5xx 重试。"""
         if not self._api_key:
             raise EmbeddingError("EMBEDDING_API_KEY 未配置，请在 .env 中设置")
-        payload = {"model": self.model, "input": batch}
+        payload = {"model": self.model, "input": batch, "encoding_format": "float"}
         headers = {"Authorization": f"Bearer {self._api_key}"}
         last_error = ""
         for attempt in range(self._max_retries + 1):
             try:
                 response = client.post(self._url, json=payload, headers=headers)
-                response.raise_for_status()
-                return self._parse_response(response.json(), len(batch))
-            except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+            except httpx.HTTPError as exc:
                 last_error = str(exc)
-                if attempt < self._max_retries:
-                    time.sleep(min(2.0, 0.5 * (attempt + 1)))
+            else:
+                if response.is_success:
+                    try:
+                        return self._parse_response(response.json(), len(batch))
+                    except (KeyError, TypeError, ValueError) as exc:
+                        last_error = f"向量接口响应解析失败: {exc}"
+                else:
+                    last_error = self._describe_error(response)
+                    if not self._is_retryable_status(response.status_code):
+                        raise EmbeddingError(last_error)
+            if attempt < self._max_retries:
+                time.sleep(min(2.0, 0.5 * (attempt + 1)))
         raise EmbeddingError(f"向量接口调用失败（已重试 {self._max_retries} 次）: {last_error}")
+
+    @staticmethod
+    def _is_retryable_status(status_code: int) -> bool:
+        """判断 HTTP 状态码是否值得重试：仅超时、限流与服务端错误。"""
+        return status_code in (408, 429) or status_code >= 500
+
+    @staticmethod
+    def _describe_error(response: httpx.Response) -> str:
+        """从错误响应中提取可读原因，鉴权失败时给出明确提示。"""
+        detail = ""
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict):
+            error = body.get("error")
+            if isinstance(error, dict):
+                detail = str(error.get("message_zh") or error.get("message") or "")
+            elif isinstance(error, str):
+                detail = error
+            detail = detail or str(body.get("message") or "")
+        detail = detail or response.text.strip()[:200] or response.reason_phrase
+        if response.status_code in (401, 403):
+            return (
+                f"向量接口鉴权失败（{response.status_code}），"
+                f"请检查 .env 中的 EMBEDDING_API_KEY 是否有效: {detail}"
+            )
+        return f"向量接口返回 {response.status_code}: {detail}"
 
     def _parse_response(self, body: dict, expected: int) -> list[list[float]]:
         """解析响应体，按 index 排序并校验向量数量与维度。"""
