@@ -1,0 +1,117 @@
+"""全局配置：使用哪些模型、请求哪些接口统一由项目根目录的 .env 提供。
+
+``Configuration`` 是普通 ``BaseModel``，通过 ``Configuration.from_env()`` /
+``get_configuration()`` 读取 .env（同名环境变量优先）。模型与接口走腾讯云
+TokenHub 的 OpenAI 兼容协议，对话与向量共用同一个 base_url。
+
+Agent 侧通过 ``Configuration.runnable_config()`` 拿到 LangChain / LangGraph 的
+``RunnableConfig``，节点里用 ``config["configurable"]`` 读取本次运行要用的模型与接口。
+密钥只留在 Configuration 里，不放进 RunnableConfig，避免随日志 / trace 外泄。
+"""
+
+from __future__ import annotations
+
+import os
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Literal
+
+from dotenv import dotenv_values
+from langchain_core.runnables import RunnableConfig
+from pydantic import BaseModel, ConfigDict, SecretStr
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+ENV_FILE = PROJECT_ROOT / ".env"
+
+__all__ = ["Configuration", "ENV_FILE", "PROJECT_ROOT", "get_configuration"]
+
+
+class Configuration(BaseModel):
+    """运行时配置：应用参数、模型选型与请求接口。"""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    app_name: str = "WeClone-RAG"
+    environment: Literal["dev", "test", "prod"] = "dev"
+    debug: bool = True
+
+    database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/weclone_rag"
+
+    jwt_secret_key: SecretStr = SecretStr("")
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 30
+    refresh_token_expire_days: int = 7
+
+    llm_provider: str = "tokenhub"
+    llm_model: str = "hy4-flash"
+    llm_base_url: str = "https://tokenhub.tencentcloudmaas.com/v1"
+    llm_api_key: SecretStr = SecretStr("")
+    llm_temperature: float = 0
+
+    embedding_provider: str = "tokenhub"
+    embedding_model: str = "kinfra-text-embedding-0.6b"
+    embedding_base_url: str = "https://tokenhub.tencentcloudmaas.com/v1"
+    embedding_api_key: SecretStr = SecretStr("")
+    embedding_dimension: int = 1024
+    embedding_batch_size: int = 32
+
+    rerank_model: str = ""
+    rerank_base_url: str = ""
+    rerank_api_key: SecretStr = SecretStr("")
+
+    lancedb_uri: str = "data/lancedb"
+    lancedb_table: str = "kb_chunks"
+
+    request_timeout: float = 60.0
+    max_retries: int = 2
+
+    @classmethod
+    def from_env(cls, env_file: str | Path = ENV_FILE) -> "Configuration":
+        """读取 .env 并叠加进程环境变量（环境变量优先），空值按未配置处理。"""
+        raw: dict[str, str] = {
+            key: value for key, value in dotenv_values(env_file).items() if value is not None
+        }
+        raw.update(os.environ)
+
+        values: dict[str, Any] = {}
+        for field_name in cls.model_fields:
+            value = raw.get(field_name.upper())
+            if value is not None and value != "":
+                values[field_name] = value
+        return cls(**values)
+
+    def runnable_config(
+        self,
+        *,
+        thread_id: str | None = None,
+        **overrides: Any,
+    ) -> RunnableConfig:
+        """生成传给 Agent 的 RunnableConfig。
+
+        ``overrides`` 可临时覆盖任意可配置项（如 ``model="hy4"``），
+        常见用法：``config = settings.runnable_config(thread_id=conversation_id)``。
+        """
+        configurable: dict[str, Any] = {
+            "llm_provider": self.llm_provider,
+            "model": self.llm_model,
+            "base_url": self.llm_base_url,
+            "temperature": self.llm_temperature,
+            "embedding_provider": self.embedding_provider,
+            "embedding_model": self.embedding_model,
+            "embedding_base_url": self.embedding_base_url,
+            "embedding_dimension": self.embedding_dimension,
+            "rerank_model": self.rerank_model,
+            "rerank_base_url": self.rerank_base_url,
+            "request_timeout": self.request_timeout,
+            "max_retries": self.max_retries,
+        }
+        configurable.update(overrides)
+        if thread_id is not None:
+            configurable["thread_id"] = thread_id
+        return {"configurable": configurable}
+
+
+@lru_cache(maxsize=1)
+def get_configuration() -> Configuration:
+    """进程级单例，避免重复读 .env。"""
+    return Configuration.from_env()

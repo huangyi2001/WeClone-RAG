@@ -1,0 +1,6 @@
+.workbuddy
+.env
+data/
+__pycache__/
+.pytest_cache/
+.vscode

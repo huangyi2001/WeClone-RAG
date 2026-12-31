@@ -1,0 +1,103 @@
+"""用户注册、登录、刷新、登出全流程集成测试（SQLite 内存库 + httpx ASGITransport）。"""
+
+from __future__ import annotations
+
+import asyncio
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+from app.dependencies import get_db
+from app.main import app
+from app.models import Base, RefreshToken, User
+
+PASSWORD = "secret123"
+REGISTER = {"username": "alice", "email": "Alice@Example.com", "password": PASSWORD, "nickname": "小艾"}
+
+
+async def _flow() -> None:
+    """在内存 SQLite 上跑通注册、登录、鉴权、刷新轮换与登出。"""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=StaticPool)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def override_get_db():
+        """用测试会话工厂替换接口层 get_db 依赖。"""
+        async with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post("/api/v1/auth/register", json=REGISTER)
+            assert resp.status_code == 201
+            body = resp.json()
+            assert body["username"] == "alice"
+            assert body["email"] == "alice@example.com"
+            assert "hashed_password" not in body
+
+            resp = await client.post("/api/v1/auth/register", json={**REGISTER, "email": "b@example.com"})
+            assert resp.status_code == 409 and resp.json()["code"] == "username_exists"
+
+            resp = await client.post("/api/v1/auth/register", json={**REGISTER, "username": "bob"})
+            assert resp.status_code == 409 and resp.json()["code"] == "email_exists"
+
+            resp = await client.post("/api/v1/auth/register", json={"username": "x", "email": "bad", "password": "123"})
+            assert resp.status_code == 422
+
+            resp = await client.post("/api/v1/auth/login", json={"account": "alice", "password": "wrong-pass"})
+            assert resp.status_code == 401 and resp.json()["code"] == "invalid_credentials"
+
+            resp = await client.post("/api/v1/auth/login", json={"account": "ALICE@example.com", "password": PASSWORD})
+            assert resp.status_code == 200
+            tokens = resp.json()
+            access, refresh = tokens["access_token"], tokens["refresh_token"]
+            assert tokens["token_type"] == "bearer" and tokens["expires_in"] == 1800
+
+            resp = await client.get("/api/v1/users/me")
+            assert resp.status_code == 401 and resp.json()["code"] == "not_authenticated"
+
+            resp = await client.get("/api/v1/users/me", headers={"Authorization": f"Bearer {access}"})
+            assert resp.status_code == 200 and resp.json()["username"] == "alice"
+
+            resp = await client.get("/api/v1/users/me", headers={"Authorization": f"Bearer {refresh}"})
+            assert resp.status_code == 401 and resp.json()["code"] == "invalid_token_type"
+
+            resp = await client.post("/api/v1/auth/refresh", json={"refresh_token": refresh})
+            assert resp.status_code == 200
+            rotated = resp.json()
+            assert rotated["refresh_token"] != refresh
+
+            resp = await client.post("/api/v1/auth/refresh", json={"refresh_token": refresh})
+            assert resp.status_code == 401 and resp.json()["code"] == "invalid_refresh_token"
+
+            resp = await client.get(
+                "/api/v1/users/me", headers={"Authorization": f"Bearer {rotated['access_token']}"}
+            )
+            assert resp.status_code == 200
+
+            resp = await client.post("/api/v1/auth/logout", json={"refresh_token": rotated["refresh_token"]})
+            assert resp.status_code == 204
+
+            resp = await client.post("/api/v1/auth/refresh", json={"refresh_token": rotated["refresh_token"]})
+            assert resp.status_code == 401 and resp.json()["code"] == "invalid_refresh_token"
+
+        async with factory() as session:
+            user = (await session.execute(select(User))).scalar_one()
+            assert user.email == "alice@example.com"
+            assert PASSWORD not in user.hashed_password
+            assert user.last_login_at is not None
+            records = (await session.execute(select(RefreshToken))).scalars().all()
+            assert len(records) == 2 and all(record.revoked_at is not None for record in records)
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+def test_auth_flow() -> None:
+    """pytest 入口，执行完整鉴权流程。"""
+    asyncio.run(_flow())

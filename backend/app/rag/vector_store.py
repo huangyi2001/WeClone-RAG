@@ -1,0 +1,160 @@
+"""LanceDB 向量库封装：建表、按来源写入、删除、统计与相似度检索。
+
+``kb_chunks`` 表字段：id、vector、text、title、author、time、source、chunk_index。
+向量维度由 ``EMBEDDING_DIMENSION`` 决定，已存在的表维度不一致时直接报错。
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import lancedb
+import pyarrow as pa
+
+from app.config import PROJECT_ROOT, Configuration, get_configuration
+
+__all__ = ["LanceVectorStore", "VectorRecord"]
+
+VECTOR_COLUMN = "vector"
+
+
+def _escape_filter(value: str) -> str:
+    """转义 LanceDB 过滤条件中的单引号。"""
+    return value.replace("'", "''")
+
+
+@dataclass(frozen=True, slots=True)
+class VectorRecord:
+    """一条待写入向量库的记录。"""
+
+    id: str
+    text: str
+    vector: list[float]
+    title: str = ""
+    author: str = ""
+    time: str = ""
+    source: str = ""
+    chunk_index: int = 0
+
+    def to_row(self) -> dict[str, Any]:
+        """转成 LanceDB 写入用的字典。"""
+        return {
+            "id": self.id,
+            VECTOR_COLUMN: self.vector,
+            "text": self.text,
+            "title": self.title,
+            "author": self.author,
+            "time": self.time,
+            "source": self.source,
+            "chunk_index": self.chunk_index,
+        }
+
+
+class LanceVectorStore:
+    """基于 LanceDB 的向量库，表位于本地目录 ``LANCEDB_URI``。"""
+
+    def __init__(
+        self,
+        *,
+        uri: str | None = None,
+        table_name: str | None = None,
+        dimension: int | None = None,
+        settings: Configuration | None = None,
+    ) -> None:
+        """解析库路径、表名与向量维度，连接延迟到首次使用时建立。"""
+        settings = settings or get_configuration()
+        raw_uri = uri or settings.lancedb_uri
+        path = Path(raw_uri).expanduser()
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        self.uri = str(path)
+        self.table_name = table_name or settings.lancedb_table
+        self.dimension = dimension or settings.embedding_dimension
+        self._db: Any | None = None
+
+    @property
+    def db(self) -> Any:
+        """懒加载 LanceDB 连接。"""
+        if self._db is None:
+            Path(self.uri).mkdir(parents=True, exist_ok=True)
+            self._db = lancedb.connect(self.uri)
+        return self._db
+
+    def schema(self) -> pa.Schema:
+        """返回 kb_chunks 表的 Arrow schema。"""
+        return pa.schema(
+            [
+                pa.field("id", pa.string()),
+                pa.field(VECTOR_COLUMN, pa.list_(pa.float32(), self.dimension)),
+                pa.field("text", pa.string()),
+                pa.field("title", pa.string()),
+                pa.field("author", pa.string()),
+                pa.field("time", pa.string()),
+                pa.field("source", pa.string()),
+                pa.field("chunk_index", pa.int64()),
+            ]
+        )
+
+    def ensure_table(self, *, overwrite: bool = False) -> Any:
+        """确保表存在且维度一致；overwrite 为 True 时重建空表。"""
+        if overwrite or not self.db.table_exists([self.table_name]):
+            return self.db.create_table(self.table_name, schema=self.schema(), mode="overwrite")
+        table = self.db.open_table(self.table_name)
+        actual = getattr(table.schema.field(VECTOR_COLUMN).type, "list_size", None)
+        if actual != self.dimension:
+            raise ValueError(
+                f"LanceDB 表 {self.table_name} 的向量维度为 {actual}，与配置的 {self.dimension} 不一致，请先删除旧表或更换表名"
+            )
+        return table
+
+    def delete_source(self, source: str) -> None:
+        """删除某个来源（文件绝对路径）的全部旧记录。"""
+        table = self.ensure_table()
+        table.delete(f"source = '{_escape_filter(source)}'")
+
+    def add_records(self, records: Sequence[VectorRecord]) -> int:
+        """向表中追加记录，返回追加条数。"""
+        if not records:
+            return 0
+        table = self.ensure_table()
+        data = pa.Table.from_pylist([record.to_row() for record in records], schema=self.schema())
+        table.add(data)
+        return len(records)
+
+    def replace_source(self, source: str, records: Sequence[VectorRecord]) -> int:
+        """按来源覆盖写入：先删旧记录再追加新记录。"""
+        self.delete_source(source)
+        return self.add_records(records)
+
+    def count(self) -> int:
+        """返回表内记录总数，表不存在时返回 0。"""
+        if not self.db.table_exists([self.table_name]):
+            return 0
+        return self.db.open_table(self.table_name).count_rows()
+
+    def source_stats(self) -> dict[str, int]:
+        """按来源统计记录条数。"""
+        if not self.db.table_exists([self.table_name]):
+            return {}
+        table = self.db.open_table(self.table_name)
+        sources = table.to_arrow().column("source").to_pylist()
+        return dict(Counter(sources))
+
+    def search(
+        self,
+        vector: Sequence[float],
+        *,
+        limit: int = 5,
+        where: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """按向量相似度检索最近邻，返回带 ``_distance`` 的结果行。"""
+        if not self.db.table_exists([self.table_name]):
+            return []
+        query = self.db.open_table(self.table_name).search(list(vector)).limit(limit)
+        if where:
+            query = query.where(where)
+        return list(query.to_list())
