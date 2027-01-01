@@ -1,7 +1,7 @@
 """公众号文章服务：从 Markdown 导入完整文章到 articles 表，并提供查询。
 
 支持单文件与目录批量导入（目录模式成功后移动到 success 目录，失败留在原地），
-以及按公众号查询最近文章、按公众号与标题检索。
+以及按公众号查询最近文章、按标题获取完整文章。
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Configuration, get_configuration
@@ -26,11 +26,14 @@ __all__ = [
     "ArticleImportResult",
     "ArticleService",
     "SUCCESS_DIR_NAME",
+    "TITLE_WRAPPERS",
+    "normalize_title",
     "parse_published_at",
 ]
 
 SOURCE_TZ = ZoneInfo("Asia/Shanghai")
 SUCCESS_DIR_NAME = "success_articles"
+TITLE_WRAPPERS = "《》〈〉<>「」『』“”\"'‘’"
 
 FileStartCallback = Callable[[Path, int, int], None]
 
@@ -236,43 +239,27 @@ class ArticleService:
         )
         return list((await session.execute(stmt)).scalars().all())
 
-    async def search_relevant(
+    async def get_by_title(
         self,
         session: AsyncSession,
         account: str,
-        query: str,
-        *,
-        limit: int = 3,
+        title: str,
     ) -> list[Article]:
-        """按关键词在指定公众号的文章标题与正文中匹配，无命中时回退到最近文章。"""
+        """按标题精确获取指定公众号的完整文章，支持去除书名号与多余空白，按发布时间倒序返回。"""
         name = account.strip()
-        if not name:
+        target = normalize_title(title)
+        if not name or not target:
             return []
-        top = max(1, limit)
-        terms = _split_terms(query)
-        if terms:
-            conditions = [
-                Article.title.ilike(f"%{term}%") | Article.content.ilike(f"%{term}%")
-                for term in terms
-            ]
-            stmt = (
-                select(Article)
-                .where(Article.account == name, or_(*conditions))
-                .order_by(
-                    Article.published_at.is_(None),
-                    Article.published_at.desc(),
-                    Article.created_at.desc(),
-                )
-                .limit(top * 5)
+        stmt = (
+            select(Article)
+            .where(Article.account == name, Article.title == target)
+            .order_by(
+                Article.published_at.is_(None),
+                Article.published_at.desc(),
+                Article.created_at.desc(),
             )
-            rows = list((await session.execute(stmt)).scalars().all())
-            if rows:
-                rows.sort(
-                    key=lambda item: (_relevance(item, terms), _published_timestamp(item)),
-                    reverse=True,
-                )
-                return rows[:top]
-        return list(await self.list_recent(session, name, limit=top))
+        )
+        return list((await session.execute(stmt)).scalars().all())
 
     async def count(self, session: AsyncSession, *, account: str | None = None) -> int:
         """统计文章总数，可按公众号过滤。"""
@@ -302,34 +289,11 @@ class ArticleService:
         return (await session.execute(stmt)).scalars().first()
 
 
-def _split_terms(query: str) -> list[str]:
-    """把检索词按空白与常见标点切成去重关键词列表，最多保留 6 个。"""
-    parts = re.split(r"[\s,，。、;；|/]+", query.strip())
-    terms: list[str] = []
-    for part in parts:
-        term = part.strip()
-        if term and term not in terms:
-            terms.append(term)
-        if len(terms) >= 6:
-            break
-    return terms
-
-
-def _relevance(article: Article, terms: list[str]) -> int:
-    """计算文章与关键词的简单相关度：标题命中权重 2，正文命中权重 1。"""
-    title = article.title or ""
-    content = article.content or ""
-    score = 0
-    for term in terms:
-        if term in title:
-            score += 2
-        if term in content:
-            score += 1
-    return score
-
-
-def _published_timestamp(article: Article) -> float:
-    """把发布时间转成可排序的时间戳，空值按 0 处理。"""
-    if article.published_at is None:
-        return 0.0
-    return article.published_at.timestamp()
+def normalize_title(title: str) -> str:
+    """去掉标题首尾的书名号、引号与多余空白，让模型传入的标题与库内标题对齐。"""
+    text = re.sub(r"\s+", " ", title).strip()
+    while text and text[0] in TITLE_WRAPPERS:
+        text = text[1:].lstrip()
+    while text and text[-1] in TITLE_WRAPPERS:
+        text = text[:-1].rstrip()
+    return text

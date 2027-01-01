@@ -134,33 +134,31 @@ class FakeArticleService:
     ) -> None:
         """保存预设文章与待抛出的异常。"""
         self.rows = rows or []
-        self.calls: list[tuple[str, str, int]] = []
+        self.calls: list[tuple[str, str]] = []
         self.error = error
 
-    async def search_relevant(
+    async def get_by_title(
         self,
         session: AsyncSession,
         account: str,
-        query: str,
-        *,
-        limit: int = 3,
+        title: str,
     ) -> list[Any]:
-        """记录参数并返回文章列表或抛出预设异常。"""
-        self.calls.append((account, query, limit))
+        """记录参数并按标题筛选预设文章，或抛出预设异常。"""
+        self.calls.append((account, title))
         if self.error is not None:
             raise self.error
-        return self.rows
+        return [row for row in self.rows if row.title == title]
 
 
 def _tool_calls(*calls: tuple[str, str], prefix: str = "call") -> AIMessage:
-    """构造一条包含多个 tool_calls 的 AIMessage，每个工具调用只带 query 参数。"""
+    """构造一条包含多个 tool_calls 的 AIMessage，search_articles 带 title 参数，其余工具带 query 参数。"""
     tool_calls = [
         {
             "name": name,
-            "args": {"query": query},
+            "args": {"title": value} if name == "search_articles" else {"query": value},
             "id": f"{prefix}_{index}",
         }
-        for index, (name, query) in enumerate(calls, start=1)
+        for index, (name, value) in enumerate(calls, start=1)
     ]
     return AIMessage(content="", tool_calls=tool_calls)
 
@@ -263,7 +261,6 @@ def _make_service(
         rag_service=rag_service,
         web_search=web_search,
         rag_top_k=4,
-        article_limit=2,
         web_count=web_count,
     )
 
@@ -283,7 +280,7 @@ async def _react_flow() -> None:
             [
                 _tool_calls(
                     ("search_rag", "黄金 长期 观点"),
-                    ("search_articles", "黄金 逻辑"),
+                    ("search_articles", "黄金的逻辑"),
                     ("search_yuanbao", "今日金价 走势"),
                 ),
                 "黄金长期看多，但别追高，分批来。",
@@ -323,7 +320,7 @@ async def _react_flow() -> None:
         assert "agent | 第 1 轮调用工具：search_rag, search_articles, search_yuanbao" in joined_logs
         assert "tools | search_rag 查询：黄金 长期 观点" in joined_logs
         assert "tools | search_rag 返回 2 条" in joined_logs
-        assert "tools | search_articles 查询：黄金 逻辑" in joined_logs
+        assert "tools | search_articles 获取文章标题：黄金的逻辑" in joined_logs
         assert "tools | search_yuanbao 查询：今日金价 走势" in joined_logs
         assert "agent | 模型给出最终回答" in joined_logs
         assert "finalize | 最终回答生成完成" in joined_logs
@@ -341,13 +338,13 @@ async def _react_flow() -> None:
         assert all(call["success"] for call in result.tool_calls)
         assert result.tool_calls[0]["arguments"] == {"query": "黄金 长期 观点"}
         assert len(result.rag_hits) == 2 and result.rag_hits[0]["id"] == "a.md#1"
-        assert [item["title"] for item in result.articles] == ["黄金的逻辑", "如何配置"]
+        assert [item["title"] for item in result.articles] == ["黄金的逻辑"]
         assert result.web_results[0]["url"] == "https://example.com/gold"
         assert result.errors == []
 
         assert rag.calls == [("黄金 长期 观点", 4)]
         assert rag.context_calls == [RAG_CONTEXT_LINES]
-        assert articles.calls == [("金渐成", "黄金 逻辑", 2)]
+        assert articles.calls == [("金渐成", "黄金的逻辑")]
         assert web.calls == [("今日金价 走势", 3)]
         assert llm.bound_tools[0] == ["search_rag", "search_articles", "search_yuanbao"]
 
@@ -474,7 +471,7 @@ async def _degrade_flow() -> None:
             [
                 _tool_calls(
                     ("search_rag", "黄金"),
-                    ("search_articles", "黄金"),
+                    ("search_articles", "黄金的逻辑"),
                     ("search_yuanbao", "黄金"),
                 ),
                 "没有资料我也能聊两句。",
@@ -630,21 +627,23 @@ def test_chat_tool_messages_persist_across_turns() -> None:
     asyncio.run(_history_tool_flow())
 
 
-def test_tools_schema_exposes_only_query() -> None:
-    """校验三个工具已注册且暴露给模型的参数只有 query。"""
+def test_tools_schema_exposes_title_or_query() -> None:
+    """校验三个工具已注册，search_articles 只暴露 title 参数，其余工具只暴露 query 参数。"""
     schemas = [convert_to_openai_tool(item) for item in CHAT_TOOLS]
     names = [schema["function"]["name"] for schema in schemas]
     print("工具名称:", names)
     assert names == ["search_rag", "search_articles", "search_yuanbao"]
+    expected = {"search_rag": "query", "search_articles": "title", "search_yuanbao": "query"}
     for schema in schemas:
         parameters = schema["function"]["parameters"]
-        assert list(parameters["properties"]) == ["query"]
-        assert parameters["required"] == ["query"]
+        param = expected[schema["function"]["name"]]
+        assert list(parameters["properties"]) == [param]
+        assert parameters["required"] == [param]
         assert schema["function"]["description"]
 
 
-async def _article_search_flow() -> None:
-    """校验文章相关性检索按关键词命中并排序、无命中回退最近文章。"""
+async def _article_lookup_flow() -> None:
+    """校验按标题精确获取文章全文：标题精确匹配、去除书名号、账号隔离与空标题。"""
     engine, factory = await _create_factory()
     try:
         base = datetime(2026, 1, 1, 8, 0, tzinfo=timezone.utc)
@@ -670,33 +669,35 @@ async def _article_search_flow() -> None:
             session.add(
                 Article(
                     account="其他号",
-                    title="黄金",
+                    title="黄金的逻辑",
                     author="甲",
                     published_at=base,
-                    content="其他号的黄金文章",
+                    content="其他号的同名文章",
                     source="seed.md",
                 )
             )
             await session.commit()
 
             service = ArticleService()
-            rows = await service.search_relevant(session, "金渐成", "黄金 逻辑", limit=2)
-            print("相关性命中:", [row.title for row in rows])
-            assert [row.title for row in rows] == ["黄金的逻辑", "黄金的逻辑续"]
-            assert all(row.account == "金渐成" for row in rows)
-            assert "货币贬值" in rows[0].content
+            rows = await service.get_by_title(session, "金渐成", "黄金的逻辑")
+            print("标题命中:", [row.title for row in rows])
+            assert [row.title for row in rows] == ["黄金的逻辑"]
+            assert rows[0].account == "金渐成"
+            assert rows[0].content == "黄金长期看多，货币贬值是核心逻辑。"
 
-            fallback = await service.search_relevant(session, "金渐成", "完全无关的词", limit=3)
-            print("回退最近文章:", [row.title for row in fallback])
-            assert [row.title for row in fallback] == ["日常随笔", "黄金的逻辑续", "黄金的逻辑"]
-            assert await service.search_relevant(session, "  ", "黄金") == []
+            wrapped = await service.get_by_title(session, " 金渐成 ", " 《黄金的逻辑》 ")
+            assert [row.title for row in wrapped] == ["黄金的逻辑"]
+            assert await service.get_by_title(session, "金渐成", "黄金") == []
+            assert await service.get_by_title(session, "金渐成", "黄金 逻辑") == []
+            assert await service.get_by_title(session, "  ", "黄金的逻辑") == []
+            assert await service.get_by_title(session, "金渐成", "   ") == []
     finally:
         await engine.dispose()
 
 
-def test_article_search_relevant() -> None:
-    """校验文章全文按关键词检索、排序与最近文章回退。"""
-    asyncio.run(_article_search_flow())
+def test_article_lookup_by_title() -> None:
+    """校验文章按标题精确获取全文、去除书名号、不匹配关键词与账号隔离。"""
+    asyncio.run(_article_lookup_flow())
 
 
 async def _yuanbao_flow() -> None:
@@ -779,7 +780,7 @@ async def _api_flow() -> None:
             [
                 _tool_calls(
                     ("search_rag", "黄金 长期 观点"),
-                    ("search_articles", "黄金 逻辑"),
+                    ("search_articles", "黄金的逻辑"),
                     ("search_yuanbao", "今日金价 走势"),
                 ),
                 "黄金长期看多，但别追高，分批来。",
@@ -843,7 +844,7 @@ async def _api_flow() -> None:
                 assert all(item["success"] for item in body["tool_calls"])
                 assert body["tool_calls"][0]["arguments"] == {"query": "黄金 长期 观点"}
                 assert len(body["rag_hits"]) == 2
-                assert [item["title"] for item in body["articles"]] == ["黄金的逻辑", "如何配置"]
+                assert [item["title"] for item in body["articles"]] == ["黄金的逻辑"]
                 assert "content" not in body["articles"][0]
                 assert body["web_results"][0]["site"] == "财经网"
                 assert body["errors"] == []

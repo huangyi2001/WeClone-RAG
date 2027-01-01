@@ -29,7 +29,6 @@ from app.services.usage_service import UsageService
 __all__ = ["ChatResult", "ChatService"]
 
 DEFAULT_RAG_TOP_K = 5
-DEFAULT_ARTICLE_LIMIT = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +81,6 @@ class ChatService:
         usage_service: UsageService | None = None,
         graph: Any | None = None,
         rag_top_k: int = DEFAULT_RAG_TOP_K,
-        article_limit: int = DEFAULT_ARTICLE_LIMIT,
         web_count: int | None = None,
     ) -> None:
         """读取配置并装配默认服务，对话模型、命名助手与图延迟创建便于测试注入。"""
@@ -99,7 +97,6 @@ class ChatService:
         self._compiled_graph: Any | None = None
         self._compiled_checkpointer: BaseCheckpointSaver | None = None
         self.rag_top_k = max(1, rag_top_k)
-        self.article_limit = max(1, article_limit)
         self.web_count = max(1, web_count or self.settings.yuanbao_search_count)
 
     @property
@@ -163,7 +160,6 @@ class ChatService:
             web_search=self.web_search,
             trace=trace,
             rag_top_k=self.rag_top_k,
-            article_limit=self.article_limit,
             web_count=self.web_count,
             on_event=on_event,
         )

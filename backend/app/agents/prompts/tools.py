@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from typing import Any
 
 __all__ = [
-    "MAX_ARTICLE_CHARS",
     "MAX_RAG_CHARS",
     "MAX_RAG_CONTEXT_CHARS",
     "MAX_WEB_CHARS",
@@ -17,7 +16,6 @@ __all__ = [
 
 MAX_RAG_CHARS = 800
 MAX_RAG_CONTEXT_CHARS = 200
-MAX_ARTICLE_CHARS = 3000
 MAX_WEB_CHARS = 1000
 
 RAG_RESULT_PROMPT = """RAG 知识库命中 {count} 条片段：
@@ -32,11 +30,11 @@ RAG_CONTEXT_TRUNCATED_TEMPLATE = "{text}…"
 RAG_AUTHOR_TEMPLATE = "作者：{author}"
 RAG_TIME_TEMPLATE = "时间：{time}"
 
-ARTICLES_RESULT_PROMPT = """公众号「{account}」历史文章命中 {count} 篇：
+ARTICLES_RESULT_PROMPT = """公众号「{account}」中标题为《{title}》的文章共 {count} 篇（完整全文）：
 
 {items}"""
-ARTICLES_EMPTY_PROMPT = "公众号「{account}」的历史文章中没有找到与「{query}」相关的内容。"
-ARTICLES_ERROR_PROMPT = "文章检索失败：{error}。请视为本次没有检索到内容。"
+ARTICLES_EMPTY_PROMPT = "公众号「{account}」中没有找到标题为《{title}》的文章。请直接使用 RAG 检索到的片段作答，不要猜测或改写标题，也不要再反复尝试其他标题。"
+ARTICLES_ERROR_PROMPT = "获取文章全文失败：{error}。请视为本次没有获取到全文，可直接使用 RAG 检索到的片段作答。"
 ARTICLE_HIT_TEMPLATE = """[{index}]《{title}》{published}
 {content}"""
 ARTICLE_PUBLISHED_TEMPLATE = "（{time}）"
@@ -65,17 +63,18 @@ def format_rag_hits(rag_hits: Sequence[dict[str, Any]]) -> str:
 def format_articles(
     *,
     account: str,
-    query: str,
+    title: str,
     articles: Sequence[dict[str, Any]],
 ) -> str:
-    """把文章检索结果格式化成带标题与全文的文本，没有命中时返回空结果说明。"""
+    """把按标题获取到的文章格式化成带标题与完整全文的文本，没有命中时返回说明。"""
     if not articles:
-        return ARTICLES_EMPTY_PROMPT.format(account=account, query=query)
+        return ARTICLES_EMPTY_PROMPT.format(account=account, title=title)
     items = [
         _format_article(article, index) for index, article in enumerate(articles, start=1)
     ]
     return ARTICLES_RESULT_PROMPT.format(
         account=account,
+        title=title,
         count=len(articles),
         items="\n\n".join(items),
     )
@@ -124,14 +123,14 @@ def _format_rag_hit(hit: dict[str, Any], index: int) -> str:
 
 
 def _format_article(article: dict[str, Any], index: int) -> str:
-    """把一篇公众号文章格式化为带标题与时间的全文节选。"""
+    """把一篇公众号文章格式化为带标题与时间的完整全文，不截断正文。"""
     title = str(article.get("title") or "").strip()
     time = str(article.get("time") or "").strip()
     return ARTICLE_HIT_TEMPLATE.format(
         index=index,
         title=title,
         published=ARTICLE_PUBLISHED_TEMPLATE.format(time=time) if time else "",
-        content=_truncate(str(article.get("content") or ""), MAX_ARTICLE_CHARS),
+        content=str(article.get("content") or ""),
     )
 
 

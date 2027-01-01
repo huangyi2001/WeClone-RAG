@@ -87,7 +87,6 @@ class ChatContext(BaseModel):
     web_search: SkipValidation[WebSearcher]
     trace: ToolTrace
     rag_top_k: int = 5
-    article_limit: int = 3
     web_count: int = 5
     on_event: SkipValidation[EventCallback | None] = None
     usage: TokenUsage = Field(default_factory=TokenUsage)

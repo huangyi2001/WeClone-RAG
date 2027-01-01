@@ -69,13 +69,11 @@ class FakeRagService:
 class FakeArticleService:
     """始终返回空列表的文章服务替身。"""
 
-    async def search_relevant(
+    async def get_by_title(
         self,
         session: AsyncSession,
         account: str,
-        query: str,
-        *,
-        limit: int = 3,
+        title: str,
     ) -> list[Any]:
         """返回空文章列表。"""
         return []

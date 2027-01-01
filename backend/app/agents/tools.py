@@ -1,4 +1,4 @@
-"""ReAct 工具：把 RAG 检索、公众号文章全文检索与元宝搜索注册为模型可自主调用的工具。"""
+"""ReAct 工具：把 RAG 检索、按标题获取公众号文章全文与元宝搜索注册为模型可自主调用的工具。"""
 
 from __future__ import annotations
 
@@ -60,21 +60,16 @@ async def search_rag(query: str, runtime: ToolRuntime[ChatContext]) -> str:
 
 
 @tool
-async def search_articles(query: str, runtime: ToolRuntime[ChatContext]) -> str:
-    """检索当前公众号的历史文章全文，适合需要完整语境、长篇论证或原文引用的问题。query 用空格分隔关键词。"""
+async def search_articles(title: str, runtime: ToolRuntime[ChatContext]) -> str:
+    """按文章标题获取当前公众号某篇文章的完整全文。仅在 RAG 检索到的片段不足以回答问题、确实需要阅读整篇原文时调用；title 必须原样使用 RAG 命中结果中给出的文章标题，不要自行改写，也不要用它当作搜索关键词。"""
     context = runtime.context
     account = str(runtime.state.get("account") or "").strip()
-    arguments: dict[str, Any] = {"query": query}
+    arguments: dict[str, Any] = {"title": title}
     record = context.trace.start_call("search_articles", arguments)
-    logger.info("tools | search_articles 查询：{}", query)
-    await context.emit("status", stage="tool", tool="search_articles", message="正在检索公众号文章…")
+    logger.info("tools | search_articles 获取文章标题：{}", title)
+    await context.emit("status", stage="tool", tool="search_articles", message="正在获取公众号文章全文…")
     try:
-        rows = await context.article_service.search_relevant(
-            context.session,
-            account,
-            query,
-            limit=context.article_limit,
-        )
+        rows = await context.article_service.get_by_title(context.session, account, title)
     except Exception as exc:
         error = _format_error(exc)
         context.trace.mark_failed(record)
@@ -90,12 +85,12 @@ async def search_articles(query: str, runtime: ToolRuntime[ChatContext]) -> str:
         "status",
         stage="tool_done",
         tool="search_articles",
-        message="公众号文章检索完成",
+        message="公众号文章获取完成",
         count=len(rows),
     )
     return format_articles(
         account=account,
-        query=query,
+        title=title,
         articles=[
             {
                 "title": row.title,
