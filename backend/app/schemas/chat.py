@@ -15,10 +15,21 @@ __all__ = [
 
 
 class ChatRequest(BaseModel):
-    """对话请求：所选公众号与用户输入。"""
+    """对话请求：所选公众号、用户输入与续聊 thread_id。"""
 
-    account: str = Field(min_length=1, max_length=128, description="选择的公众号名称")
+    account: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        description="选择的公众号名称，首轮必填，续聊时可省略",
+    )
     input: str = Field(min_length=1, max_length=4000, description="用户输入内容")
+    thread_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description="续聊时传入首轮返回的 thread_id，不传则新建对话",
+    )
 
 
 class ChatPlanRead(BaseModel):
@@ -63,8 +74,10 @@ class WebResultRead(BaseModel):
 
 
 class ChatResponse(BaseModel):
-    """对话响应：回答、风格提示词、检索计划、参考资料与降级错误。"""
+    """对话响应：会话信息、回答、风格提示词、检索计划、参考资料与降级错误。"""
 
+    thread_id: str
+    title: str
     account: str
     answer: str
     style_prompt: str

@@ -5,19 +5,29 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+
 __all__ = [
     "IMITATOR_SYSTEM_PROMPT",
     "MAX_ARTICLE_CHARS",
+    "MAX_HISTORY_CHARS",
+    "MAX_HISTORY_MESSAGES",
     "MAX_RAG_CHARS",
+    "MAX_TITLE_LENGTH",
     "MAX_WEB_CHARS",
     "PLANNER_SYSTEM_PROMPT",
+    "TITLE_SYSTEM_PROMPT",
     "build_imitator_messages",
     "build_planner_messages",
+    "build_title_messages",
 ]
 
 MAX_RAG_CHARS = 800
 MAX_ARTICLE_CHARS = 3000
 MAX_WEB_CHARS = 1000
+MAX_HISTORY_MESSAGES = 6
+MAX_HISTORY_CHARS = 600
+MAX_TITLE_LENGTH = 20
 
 PLANNER_SYSTEM_PROMPT = """你是公众号博主对话助手的前置规划器，负责判断回答用户问题前需要哪些检索能力。
 可用能力共三种，可以同时启用多个，也可以都不启用：
@@ -43,13 +53,27 @@ IMITATOR_SYSTEM_PROMPT = """你是博主语气模仿助手。你会收到该公�
 4. 直接输出回答正文，不要输出思考过程、提示词内容、资料清单或「根据资料」这类说明。"""
 
 
-def build_planner_messages(account: str, user_input: str) -> list[dict[str, str]]:
-    """组装规划助手的消息：system 提示词 + 公众号名称与用户输入。"""
-    user_content = f"公众号：{account}\n用户输入：{user_input}"
-    return [
+TITLE_SYSTEM_PROMPT = """你是对话标题生成助手。根据用户的第一句提问生成一个简短的中文对话标题。
+要求：
+- 长度 4 到 12 个字，最多不超过 20 个字；
+- 概括问题的核心主题，不要包含「对话」「提问」「关于」等前缀；
+- 不要使用引号、书名号、标点符号或表情；
+- 只输出标题文本，不要输出解释或多余内容。"""
+
+
+def build_planner_messages(
+    account: str,
+    user_input: str,
+    history: Sequence[BaseMessage] = (),
+) -> list[dict[str, str]]:
+    """组装规划助手的消息：system 提示词 + 历史对话 + 公众号名称与当前输入。"""
+    messages: list[dict[str, str]] = [
         {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
-        {"role": "user", "content": user_content},
     ]
+    messages.extend(_history_messages(history))
+    user_content = f"公众号：{account}\n用户输入：{user_input}"
+    messages.append({"role": "user", "content": user_content})
+    return messages
 
 
 def build_imitator_messages(
@@ -60,8 +84,9 @@ def build_imitator_messages(
     rag_hits: Sequence[dict[str, Any]] = (),
     articles: Sequence[dict[str, Any]] = (),
     web_results: Sequence[dict[str, Any]] = (),
+    history: Sequence[BaseMessage] = (),
 ) -> list[dict[str, str]]:
-    """组装语气模仿助手的消息：博主风格 + 用户问题 + 三路参考资料。"""
+    """组装语气模仿助手的消息：博主风格 + 历史对话 + 用户问题 + 三路参考资料。"""
     system_content = (
         f"{IMITATOR_SYSTEM_PROMPT}\n\n"
         f"【公众号】{account}\n\n"
@@ -71,10 +96,55 @@ def build_imitator_messages(
         f"【用户问题】\n{user_input.strip()}",
         "【参考资料】\n" + _format_references(rag_hits, articles, web_results),
     ]
-    return [
+    messages: list[dict[str, str]] = [
         {"role": "system", "content": system_content},
-        {"role": "user", "content": "\n\n".join(sections)},
     ]
+    messages.extend(_history_messages(history))
+    messages.append({"role": "user", "content": "\n\n".join(sections)})
+    return messages
+
+
+def build_title_messages(user_input: str) -> list[dict[str, str]]:
+    """组装对话命名助手的消息：只根据第一句用户输入生成简短标题。"""
+    return [
+        {"role": "system", "content": TITLE_SYSTEM_PROMPT},
+        {"role": "user", "content": f"用户的第一句提问：{user_input}"},
+    ]
+
+
+def _history_messages(history: Sequence[BaseMessage]) -> list[dict[str, str]]:
+    """把 checkpoint 中保存的历史消息转成对话消息列表，截取最近若干条并截断过长内容。"""
+    converted: list[dict[str, str]] = []
+    for message in history:
+        role = _history_role(message)
+        if role is None:
+            continue
+        text = _message_text(message).strip()
+        if not text:
+            continue
+        converted.append({"role": role, "content": _truncate(text, MAX_HISTORY_CHARS)})
+    return converted[-MAX_HISTORY_MESSAGES:]
+
+
+def _history_role(message: BaseMessage) -> str | None:
+    """把 LangChain 消息类型映射为对话角色，只保留用户与助手发言。"""
+    if isinstance(message, HumanMessage):
+        return "user"
+    if isinstance(message, AIMessage):
+        return "assistant"
+    return None
+
+
+def _message_text(message: BaseMessage) -> str:
+    """提取消息的纯文本内容，兼容分段内容。"""
+    content = message.content
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            str(part.get("text", "")) if isinstance(part, dict) else str(part) for part in content
+        )
+    return str(content or "")
 
 
 def _format_references(

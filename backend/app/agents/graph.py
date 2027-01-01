@@ -18,6 +18,8 @@ import asyncio
 from datetime import datetime
 from typing import Any
 
+from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
@@ -36,8 +38,12 @@ async def load_style_node(state: ChatState, runtime: Runtime[ChatContext]) -> di
 
 
 async def plan_node(state: ChatState, runtime: Runtime[ChatContext]) -> dict[str, Any]:
-    """调用规划助手判断是否需要 RAG、完整文章与外网搜索。"""
-    plan = await runtime.context.planner.plan(state["input"], state["account"])
+    """调用规划助手结合历史对话判断是否需要 RAG、完整文章与外网搜索。"""
+    plan = await runtime.context.planner.plan(
+        state["input"],
+        state["account"],
+        history=state.get("messages", []),
+    )
     return {"plan": plan.to_dict()}
 
 
@@ -101,7 +107,7 @@ async def web_node(state: ChatState, runtime: Runtime[ChatContext]) -> dict[str,
 
 
 async def imitate_node(state: ChatState, runtime: Runtime[ChatContext]) -> dict[str, Any]:
-    """把风格提示词、用户输入与三路检索结果交给语气模仿助手生成回答。"""
+    """把风格提示词、历史对话、用户输入与三路检索结果交给语气模仿助手，并追加本轮到消息历史。"""
     context = runtime.context
     answer = await context.imitator.answer(
         account=state["account"],
@@ -110,12 +116,19 @@ async def imitate_node(state: ChatState, runtime: Runtime[ChatContext]) -> dict[
         rag_hits=state.get("rag_hits", []),
         articles=state.get("articles", []),
         web_results=state.get("web_results", []),
+        history=state.get("messages", []),
     )
-    return {"answer": answer}
+    return {
+        "answer": answer,
+        "messages": [
+            HumanMessage(content=state["input"]),
+            AIMessage(content=answer),
+        ],
+    }
 
 
-def build_chat_graph() -> CompiledStateGraph:
-    """构建并编译博主对话状态图，三路检索节点并行执行并在模仿节点汇合。"""
+def build_chat_graph(checkpointer: BaseCheckpointSaver | None = None) -> CompiledStateGraph:
+    """构建并编译博主对话状态图，可挂载 checkpoint 保存多轮短期记忆。"""
     graph = StateGraph(ChatState, context_schema=ChatContext)
     graph.add_node("load_style", load_style_node)
     graph.add_node("plan", plan_node)
@@ -131,14 +144,14 @@ def build_chat_graph() -> CompiledStateGraph:
     graph.add_edge("plan", "web")
     graph.add_edge(["rag", "articles", "web"], "imitate")
     graph.add_edge("imitate", END)
-    return graph.compile()
+    return graph.compile(checkpointer=checkpointer)
 
 
 _CHAT_GRAPH: CompiledStateGraph | None = None
 
 
 def get_chat_graph() -> CompiledStateGraph:
-    """返回进程级复用的对话图。"""
+    """返回进程级复用的无持久化对话图，带 checkpoint 的图由 ChatService 按 saver 编译。"""
     global _CHAT_GRAPH
     if _CHAT_GRAPH is None:
         _CHAT_GRAPH = build_chat_graph()

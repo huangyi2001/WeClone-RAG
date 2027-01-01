@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Annotated, Any, TypedDict
 
+from langchain_core.messages import AnyMessage
+from langgraph.graph.message import add_messages
 from sqlalchemy.ext.asyncio import AsyncSession
 
 if TYPE_CHECKING:
@@ -18,10 +20,11 @@ __all__ = ["ChatContext", "ChatState"]
 
 
 class ChatState(TypedDict, total=False):
-    """图状态：输入、风格提示词、检索计划、三路检索结果与最终回答。"""
+    """图状态：输入、风格提示词、检索计划、三路检索结果、历史消息与最终回答。"""
 
     account: str
     input: str
+    messages: Annotated[list[AnyMessage], add_messages]
     style_prompt: str
     plan: dict[str, Any]
     rag_hits: list[dict[str, Any]]

@@ -28,17 +28,25 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 async def chat(
     payload: ChatRequest,
     session: Annotated[AsyncSession, Depends(get_db)],
-    _current_user: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
     service: Annotated[ChatService, Depends(get_chat_service)],
 ) -> ChatResponse:
-    """加载所选公众号的博主风格，规划并并行检索后由模仿助手生成回答。"""
-    result = await service.answer(session, account=payload.account, input=payload.input)
+    """首轮创建会话并返回 thread_id 与标题，续聊按 thread_id 读取 checkpoint 历史。"""
+    result = await service.answer(
+        session,
+        user_id=current_user.id,
+        account=payload.account,
+        input=payload.input,
+        thread_id=payload.thread_id,
+    )
     return _to_response(result)
 
 
 def _to_response(result: ChatResult) -> ChatResponse:
     """把服务层对话结果转换成接口响应模型。"""
     return ChatResponse(
+        thread_id=result.thread_id,
+        title=result.title,
         account=result.account,
         answer=result.answer,
         style_prompt=result.style_prompt,

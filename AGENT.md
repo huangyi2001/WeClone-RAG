@@ -25,12 +25,12 @@ backend/app/
 ├── api/v1/          接口层（auth / users / chat 已实现）
 ├── schemas/         Pydantic 请求响应模型
 ├── services/        服务层，承载业务编排（含 chat_service.py 对话编排）
-├── agents/          LangGraph：state / graph / nodes / tools / prompts / checkpoint；含博主风格助手 blogger_style.py、对话规划与模仿助手 chat_assistant.py、对话图 graph.py
+├── agents/          LangGraph：state / graph / nodes / tools / prompts / checkpoint；含博主风格助手 blogger_style.py、对话规划/模仿/命名助手 chat_assistant.py、对话图 graph.py
 ├── streaming/       SSE 协议、producer、consumer
 ├── rag/             向量接口客户端 embedding.py 与 LanceDB 封装 vector_store.py
 ├── memory/          长期记忆抽取、存储、召回
-├── models/          SQLAlchemy ORM（users / refresh_tokens / articles / blogger_styles）
-├── core/            基础设施：security / db / chat_model / web_search / exceptions（redis / rate_limit 待建）
+├── models/          SQLAlchemy ORM（users / refresh_tokens / conversations / articles / blogger_styles）
+├── core/            基础设施：security / db / checkpoint / chat_model / web_search / exceptions（redis / rate_limit 待建）
 ├── workers/         后台任务：ingest_worker / memory_worker
 ├── utils/           辅助模块：Markdown 解析、文件扫描与 success 目录处理
 ├── dependencies.py  get_db / get_current_user / get_chat_service
@@ -48,13 +48,15 @@ scripts/  docs/
 - 不设 repositories 层：简单的查询或 CRUD 直接在 api 处理函数或 service 内用 SQLAlchemy `session` 完成，只有多步骤的业务编排放到 services；api 层保持薄，复杂逻辑不写进 api。
 - 服务层抛 `AppError` 子类（`core/exceptions.py`），`main.py` 的处理器统一返回 `{"code": "...", "message": "..."}`。
 - Agent 不直连数据库：只读写 state，外部能力通过 tools 或 service 获取。
-- checkpoint 与长期记忆分开存储，不混用；checkpoint 的 `thread_id` 取 `conversation_id`。
+- checkpoint 与长期记忆分开存储，不混用；checkpoint 的 `thread_id` 取 `conversations.thread_id`。
+- 短期记忆用 LangGraph `AsyncPostgresSaver` 持久化到 PostgreSQL（`core/checkpoint.py` 按 `DATABASE_URL` 推导 psycopg 连接串，管理连接池并按事件循环缓存，首次使用自动 `setup()` 建表）；图状态 `ChatState.messages` 用 `add_messages` 累积历史消息，规划助手与模仿助手都会读取最近若干条历史，但 `ChatContext`（会话与各服务）不进入 checkpoint。
 - 长期记忆在对话结束后由 memory_service 异步抽取，下一轮对话召回注入，不参与 RAG 引用展示。
 - RAG 与长期记忆共用 LanceDB，但分表：`kb_chunks`、`memories`。
 - 文章表 `articles` 存公众号单篇文章全文（account / title / author / published_at / content / source），`(account, title, published_at)` 唯一，支持按公众号与标题查询；博主风格表 `blogger_styles` 每个公众号一条，存风格提示词、0-100 分评分与生成依据的文章数。
 - 对话指定公众号博主时，`StyleService.get_prompt(session, account)` 先查 `blogger_styles`，命中直接复用；未命中取该公众号最近 20 篇 `articles`，由生成助手写详细提示词、评分助手打分（满分 100），结果与分数一起落库。提示词模板在 `agents/prompts/blogger_style.py`，两个助手在 `agents/blogger_style.py`。
 - 大模型对话统一使用 LangChain 的 `ChatOpenAI`（`core/chat_model.py` 的 `create_chat_model` 按 `Configuration` 创建，`invoke_text` 调用 `ainvoke` 并提取文本），不再自建 HTTP 客户端；密钥只从 `Configuration` 读取。模型返回的 JSON 统一用 `langchain_core.output_parsers.JsonOutputParser` 解析（评分、检索规划）。
-- 博主对话编排在 `agents/graph.py`：`load_style`（按公众号读取或生成风格提示词）→ `plan`（规划助手判断是否用 RAG / 文章全文 / 外网搜索并给出检索词）→ `rag`、`articles`、`web` 三个节点并行 → `imitate`（语气模仿助手汇总风格、问题与三路资料作答）。三路节点各自捕获异常写入 `*_error` 并降级为空结果，不阻断回答；状态见 `agents/state.py`，运行上下文 `ChatContext` 携带会话与各服务，不进入持久化状态。
+- 博主对话编排在 `agents/graph.py`：`load_style`（按公众号读取或生成风格提示词）→ `plan`（规划助手判断是否用 RAG / 文章全文 / 外网搜索并给出检索词）→ `rag`、`articles`、`web` 三个节点并行 → `imitate`（语气模仿助手汇总风格、历史对话、问题与三路资料作答，并把本轮用户输入与回答追加进 `messages`）。三路节点各自捕获异常写入 `*_error` 并降级为空结果，不阻断回答；状态见 `agents/state.py`。
+- 会话与 thread_id：`conversations` 表存 `thread_id`（主键）、`user_id`、`account`、`title`。首轮对话不传 `thread_id`，服务新建会话并生成 `thread_id`，首轮结束后由对话命名助手 `ConversationNamer` 根据第一句输入生成简短标题（失败回退截断输入）落库并返回前端；续聊传 `thread_id` 与 `input`（`account` 可省略）复用同一 checkpoint 线程并校验会话归属，标题不再重复生成。
 - 外网搜索走 `core/web_search.py` 的 `YuanbaoSearchClient`（腾讯云元宝搜索 SearchPro，APIKEY 鉴权），密钥与地址只从 `Configuration` 读取；搜索结果重组为标题、链接、来源、时间与摘要。
 - 文章全文检索用 `ArticleService.search_relevant(session, account, query, limit)`：按关键词匹配该公众号文章的标题与正文并按相关度排序，无命中时回退最近文章。
 - 流式对话：chat_service 启动后台任务跑图并写 Redis Stream，SSE 接口只负责消费转发，支持 `last_id` 断线续传与取消生成。
@@ -78,11 +80,13 @@ scripts/  docs/
 | POST | `/api/v1/auth/refresh` | 刷新并轮换，body `{refresh_token}` | 200 `TokenResponse` |
 | POST | `/api/v1/auth/logout` | 登出吊销，body `{refresh_token}` | 204 |
 | GET | `/api/v1/users/me` | 当前登录用户，需 `Authorization: Bearer <access>` | 200 `UserRead` |
-| POST | `/api/v1/chat` | 与指定公众号博主对话，body `{account, input}`，需登录 | 200 `ChatResponse` |
+| POST | `/api/v1/chat` | 与指定公众号博主对话，body `{account?, input, thread_id?}`，首轮不传 `thread_id`，需登录 | 200 `ChatResponse` |
 
 `TokenResponse`：`{access_token, refresh_token, token_type="bearer", expires_in}`，`expires_in` 为 access token 秒数。
 
-`ChatResponse`：`{account, answer, style_prompt, plan:{use_rag, rag_query, use_articles, article_query, use_web, web_query}, rag_hits, articles:[{title, time}], web_results:[{title, url, site, date, passage}], errors}`。
+`ChatResponse`：`{thread_id, title, account, answer, style_prompt, plan:{use_rag, rag_query, use_articles, article_query, use_web, web_query}, rag_hits, articles:[{title, time}], web_results:[{title, url, site, date, passage}], errors}`。
+
+对话接口错误码：`account_required` 400（首轮缺公众号）、`account_mismatch` 400（续聊传入的公众号与当前会话不一致）、`conversation_not_found` 404（thread_id 不存在或不属于当前用户）、`checkpoint_unavailable` 503（PostgreSQL 短期记忆不可用）、`llm_error` 502。
 
 ## 代码风格
 
