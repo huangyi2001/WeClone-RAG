@@ -24,12 +24,12 @@ WeClone-RAG 是一个 Agent 对话项目：RAG 知识库 + 流式对话 + 用户
 backend/app/
 ├── api/v1/          接口层（auth / users / chat / conversations / accounts）
 ├── schemas/         Pydantic 请求响应模型
-├── services/        服务层，承载业务编排（chat_service 对话编排 / chat_stream_service 流式推送 / conversation_service 历史对话 / usage_service token 统计 / auth_service / style_service 等）
+├── services/        服务层，承载业务编排（chat_service 对话编排 / chat_stream_service 流式推送 / conversation_service 历史对话 / usage_service token 统计 / feedback_service 意见反馈 / auth_service / style_service 等）
 ├── agents/          LangGraph：state / graph / tools / prompts / checkpoint；含博主风格助手 blogger_style.py、ReAct 工具 tools.py、对话命名助手 chat_assistant.py、对话图 graph.py
 ├── streaming/       流式事件：broker.py（StreamBroker 协议与内存实现）、sse.py（事件格式与 SSE 生成器）
 ├── rag/             向量接口客户端 embedding.py 与 LanceDB 封装 vector_store.py
 ├── memory/          长期记忆抽取、存储、召回
-├── models/          SQLAlchemy ORM（users / refresh_tokens / conversations / articles / blogger_styles / user_usage_stats / thread_usage_stats）
+├── models/          SQLAlchemy ORM（users / refresh_tokens / conversations / articles / blogger_styles / user_usage_stats / thread_usage_stats / feedbacks）
 ├── core/            基础设施：security / db / checkpoint / chat_model / web_search / logging / exceptions（redis / rate_limit 待建）
 ├── workers/         后台任务：ingest_worker / memory_worker
 ├── utils/           辅助模块：Markdown 解析、文件扫描与 success 目录处理
@@ -38,7 +38,7 @@ backend/app/
 ├── config.py        Configuration 配置类
 └── main.py          FastAPI 入口
 backend/tests/       unit / integration，conftest.py 负责把 backend 加入 sys.path
-frontend/src/        pages（LoginPage / ChatPage）/ features/chat/components（ChatSidebar / ChatMessages / ChatComposer）/ components（ThemeToggle）/ lib（http / stream / markdown）/ stores（auth / theme）/ router / types / styles
+frontend/src/        pages（LoginPage / ChatPage）/ features/chat/components（ChatSidebar / ChatMessages / ChatComposer / FeedbackDialog）/ components（ThemeToggle）/ lib（http / stream / markdown）/ stores（auth / theme）/ router / types / styles
 data/                本地数据（uploads / pg / redis / lancedb），不入库
 scripts/  docs/
 ```
@@ -68,6 +68,7 @@ scripts/  docs/
 - 对话阶段事件：`ChatContext.emit` 在图节点与工具执行时发出 `status`（load_style / style_ready / thinking / tool_call / tool / tool_done 等），最终回答由流服务按 `chunk_size` 切片以 `delta` 推送，结束发 `done`（`ChatResult.to_dict()`）。
 - 历史对话：`ConversationService` 按 `updated_at desc` 返回当前用户的会话列表，消息历史从 checkpoint 读取（`HumanMessage` → user，无 `tool_calls` 的 `AIMessage` → assistant），删除会话同时清理 `conversations` 记录、对应 thread 的 token 统计与 checkpoint 线程。
 - token 统计：`TokenUsage`（`core/chat_model.py`）从每次模型返回消息的 `usage_metadata`（回退 `response_metadata.token_usage`）提取输入、输出与合计 token，`ChatContext.usage` 累加本轮 ReAct 多轮调用；`ChatService.run_conversation` 结束时由 `UsageService.record` 更新两张独立统计表：`user_usage_stats`（按 `user_id`：累计 token、总对话次数、今日对话次数与日期，跨天归零）与 `thread_usage_stats`（按 `thread_id`：归属 `user_id`、累计 token 与对话次数），每次对话调用计一次；对话响应与流式 `done` 事件带 `token_usage:{prompt_tokens, completion_tokens, total_tokens}`。
+- 意见反馈：`feedbacks` 表记录 `id`、`user_id`（外键，仅后台留存）与 `content`，响应模型 `FeedbackRead` 只返回 `id / content / created_at`，不暴露提交用户。`FeedbackService.list_today` 按服务所在时区的「今天」划分 UTC 日区间，按 `created_at desc` 分页（`offset / limit`，默认每页 10 条，`limit` 上限 50），返回 `{items, has_more}`；内容去空白后为空返回 400 `feedback_empty`，超过 500 字返回 400 `feedback_too_long`。
 - 前端主题：`stores/theme.ts` 管理 `light / dark / system` 三态并持久化到 localStorage，通过 `html[theme-mode='dark']` 触发 TDesign 暗色变量、`data-theme` 与 CSS 变量（`--wc-*`）切换自定义配色，`system` 跟随 `prefers-color-scheme` 变化；`index.html` 内联脚本在挂载前应用主题避免闪烁。
 - 所有会话、知识库、记忆查询必须带 `user_id` 条件，避免越权。
 - 运行日志统一用 loguru：`core/logging.py` 导出 `logger` 与幂等的 `setup_logging()`（CLI `main()` 与 FastAPI `create_app()` 启动时初始化，输出到 stderr，格式 `时间 | 级别 | 模块 - 消息`）；只在关键阶段打简短中文日志指明执行进度（会话准备、`load_style` / `agent` / `finalize` 节点、工具查询与返回条数、对话标题），工具异常用 `logger.warning`，不逐条打印消息内容或大段文本。
@@ -99,6 +100,8 @@ scripts/  docs/
 | GET | `/api/v1/conversations/{thread_id}/messages` | 某条对话的历史消息 | 200 `ChatMessageRead[]` |
 | DELETE | `/api/v1/conversations/{thread_id}` | 删除会话记录与 checkpoint 线程 | 204 |
 | GET | `/api/v1/accounts` | 可对话的公众号列表 | 200 `{accounts: string[]}` |
+| GET | `/api/v1/feedbacks` | 今天的意见反馈分页列表，查询参数 `offset`（默认 0）、`limit`（默认 10，最大 50），不返回用户信息 | 200 `{items:[{id, content, created_at}], has_more}` |
+| POST | `/api/v1/feedbacks` | 提交意见反馈，body `{content}`（1-500 字），记录当前用户 | 201 `{id, content, created_at}` |
 
 `TokenResponse`：`{access_token, refresh_token, token_type="bearer", expires_in}`，`expires_in` 为 access token 秒数。
 

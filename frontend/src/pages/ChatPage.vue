@@ -7,6 +7,7 @@ import ThemeToggle from '@/components/ThemeToggle.vue'
 import ChatComposer from '@/features/chat/components/ChatComposer.vue'
 import ChatMessages from '@/features/chat/components/ChatMessages.vue'
 import ChatSidebar from '@/features/chat/components/ChatSidebar.vue'
+import FeedbackDialog from '@/features/chat/components/FeedbackDialog.vue'
 import {
   ApiError,
   cancelChatStream,
@@ -30,6 +31,7 @@ const messages = ref<UiMessage[]>([])
 const streaming = ref(false)
 const loadingHistory = ref(false)
 const sidebarOpen = ref(false)
+const feedbackOpen = ref(false)
 const currentStreamId = ref<string | null>(null)
 
 let abortController: AbortController | null = null
@@ -342,8 +344,10 @@ onBeforeUnmount(() => {
       @new-chat="handleNewChat"
       @select="handleSelect"
       @delete="handleDelete"
+      @feedback="feedbackOpen = true"
       @logout="handleLogout"
     />
+    <FeedbackDialog v-model:visible="feedbackOpen" />
     <div v-if="sidebarOpen" class="sidebar-mask" @click="sidebarOpen = false"></div>
 
     <main class="chat-main">

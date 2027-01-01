@@ -12,6 +12,7 @@ const emit = defineEmits<{
   'new-chat': []
   select: [threadId: string]
   delete: [threadId: string]
+  feedback: []
   logout: []
 }>()
 
@@ -109,6 +110,20 @@ function shortTime(value: string): string {
         </div>
       </div>
     </div>
+
+    <button type="button" class="feedback-button" @click="emit('feedback')">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
+        <path
+          d="M4.2 6.4A2.4 2.4 0 0 1 6.6 4h10.8a2.4 2.4 0 0 1 2.4 2.4v6.9a2.4 2.4 0 0 1-2.4 2.4h-5.2l-4.3 3.1c-.5.36-1.2.01-1.2-.6V15.7h-.1a2.4 2.4 0 0 1-2.4-2.4V6.4Z"
+          stroke="currentColor"
+          stroke-width="1.6"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+        <path d="M8.4 8.6h7.2M8.4 11.6h4.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+      </svg>
+      意见反馈
+    </button>
 
     <div class="sidebar-footer">
       <div class="user-chip">
@@ -281,6 +296,29 @@ function shortTime(value: string): string {
 .icon-button--danger:hover {
   background: var(--wc-danger-soft);
   color: var(--wc-danger);
+}
+
+.feedback-button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  margin-top: 6px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--wc-text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.feedback-button:hover {
+  background: var(--wc-surface-hover);
+  color: var(--wc-text);
 }
 
 .sidebar-footer {

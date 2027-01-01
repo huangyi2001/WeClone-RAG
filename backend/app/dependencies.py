@@ -17,6 +17,7 @@ from app.models import User
 from app.services.chat_service import ChatService
 from app.services.chat_stream_service import ChatStreamService
 from app.services.conversation_service import ConversationService
+from app.services.feedback_service import FeedbackService
 from app.streaming import InMemoryStreamBroker, StreamBroker
 
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     "get_current_user",
     "get_db",
     "get_db_session_factory",
+    "get_feedback_service",
     "get_stream_broker",
 ]
 
@@ -88,3 +90,8 @@ def get_conversation_service(
 ) -> ConversationService:
     """提供会话管理服务，复用对话服务的 checkpointer 以读取与清理短期记忆。"""
     return ConversationService(chat_service=chat_service)
+
+
+def get_feedback_service() -> FeedbackService:
+    """提供意见反馈服务。"""
+    return FeedbackService()

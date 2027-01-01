@@ -1,5 +1,7 @@
 import type {
   Conversation,
+  FeedbackItem,
+  FeedbackPage,
   HistoryMessage,
   StreamStart,
   TokenResponse,
@@ -186,6 +188,18 @@ export async function deleteConversation(threadId: string): Promise<void> {
 export async function fetchAccounts(): Promise<string[]> {
   const data = await request<{ accounts: string[] }>('/api/v1/accounts')
   return data.accounts
+}
+
+export async function fetchFeedbacks(offset = 0, limit = 10): Promise<FeedbackPage> {
+  const query = new URLSearchParams({ offset: String(offset), limit: String(limit) })
+  return request<FeedbackPage>(`/api/v1/feedbacks?${query.toString()}`)
+}
+
+export async function createFeedback(content: string): Promise<FeedbackItem> {
+  return request<FeedbackItem>('/api/v1/feedbacks', {
+    method: 'POST',
+    body: { content },
+  })
 }
 
 export async function startChatStream(payload: {

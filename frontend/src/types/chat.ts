@@ -104,3 +104,14 @@ export interface UiMessage {
   error?: string
   meta?: MessageMeta
 }
+
+export interface FeedbackItem {
+  id: string
+  content: string
+  created_at: string
+}
+
+export interface FeedbackPage {
+  items: FeedbackItem[]
+  has_more: boolean
+}
