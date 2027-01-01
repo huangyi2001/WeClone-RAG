@@ -113,7 +113,7 @@ def test_rag_search_without_context(tmp_path: Path) -> None:
     }
     formatted = format_rag_hits([legacy])
     print("旧记录格式化:\n" + formatted)
-    assert "文章A | 作者：金不换 | 时间：2026-01-01 08:00" in formatted
+    assert "文章A | 公众号：未标注 | 作者：金不换 | 时间：2026-01-01 08:00" in formatted
     assert "【命中】A2" in formatted
 
 

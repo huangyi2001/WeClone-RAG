@@ -41,10 +41,8 @@ STYLE_GENERATOR_USER_PROMPT = """公众号名称：{account}
 
 {articles}"""
 
-STYLE_ARTICLE_TEMPLATE = """## 文章 {index}：{title}{published}
+STYLE_ARTICLE_TEMPLATE = """## 文章 {index}：{title}（{time}）
 {content}"""
-
-STYLE_PUBLISHED_TEMPLATE = "（{time}）"
 
 STYLE_SCORER_SYSTEM_PROMPT = """你是一名严格的提示词质量评审专家。
 用户会给出公众号名称和一份「博主对话风格提示词」，请按以下维度打分（满分 100 分）：
@@ -90,9 +88,7 @@ def build_generator_messages(
         STYLE_ARTICLE_TEMPLATE.format(
             index=index,
             title=article.title,
-            published=STYLE_PUBLISHED_TEMPLATE.format(time=article.time)
-            if article.time
-            else "",
+            time=article.time.strip() or "未知时间",
             content=_truncate(article.content, max_chars_per_article),
         )
         for index, article in enumerate(articles, start=1)

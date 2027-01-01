@@ -45,36 +45,6 @@ scripts/  docs/
 
 项目根目录另有 `app -> backend/app` 符号链接，让根目录下可直接执行 `python3 -m app.cli <命令>`（无需 `PYTHONPATH=backend`）。
 
-## 架构约定
-
-- 不设 repositories 层：简单的查询或 CRUD 直接在 api 处理函数或 service 内用 SQLAlchemy `session` 完成，只有多步骤的业务编排放到 services；api 层保持薄，复杂逻辑不写进 api。
-- 服务层抛 `AppError` 子类（`core/exceptions.py`），`main.py` 的处理器统一返回 `{"code": "...", "message": "..."}`。
-- Agent 不直连数据库：只读写 state，外部能力通过 tools 或 service 获取。
-- checkpoint 与长期记忆分开存储，不混用；checkpoint 的 `thread_id` 取 `conversations.thread_id`。
-- 短期记忆用 LangGraph `AsyncPostgresSaver` 持久化到 PostgreSQL（`core/checkpoint.py` 按 `DATABASE_URL` 推导 psycopg 连接串，管理连接池并按事件循环缓存，首次使用自动 `setup()` 建表）；图状态 `ChatState.messages` 用 `add_messages` 累积历史消息，agent 节点每轮都会带上 checkpoint 中的历史消息；`ChatContext`（会话、模型、各服务与工具轨迹）不进入 checkpoint；本轮工具调用的 `AIMessage(tool_calls)` 与 `ToolMessage` 不清理，随 checkpoint 保留在对话记录中，下一轮对话模型能看到上一轮调用过的工具与结果（`ToolMessage` 的 `tool_call_id` 与对应 `tool_calls` 成对保存）。
-- 长期记忆在对话结束后由 memory_service 异步抽取，下一轮对话召回注入，不参与 RAG 引用展示。
-- RAG 与长期记忆共用 LanceDB，但分表：`kb_chunks`、`memories`。
-- RAG 检索上下文：`kb_chunks` 记录含 `account`（公众号名）与 `author`，`RagService.search(..., context_lines=N)` 命中后按同一 `source` 的 `chunk_index` 取出上下各 N 行（`LanceVectorStore.fetch_range`），写入 `RagHit.before / after`；同文件跨文章边界按 `title` 截断，上下文行过长按 `MAX_RAG_CONTEXT_CHARS` 截断。`search_rag` 工具固定带上下各 `RAG_CONTEXT_LINES=3` 行，`format_rag_hits` 用 `【命中】` 标出命中行并在元信息展示公众号、作者与时间；`rag_query` CLI 用 `--context / -c` 控制行数（默认 3，0 关闭）。
-- 公众号名统一取源 Markdown 文件名去掉 `.md` 后缀（`utils.account_from_path`），不再从作者行正则匹配：`MarkdownChunker` 用文件名作为 `account` 写入向量 chunk 元数据与 `Article.account`，`ingest` 与 `ingest_articles` 共用该规则；作者行仅解析作者与发布时间。
-- 文章表 `articles` 存公众号单篇文章全文（account / title / author / published_at / content / source），`(account, title, published_at)` 唯一，支持按公众号与标题查询；博主风格表 `blogger_styles` 每个公众号一条，存风格提示词、0-100 分评分与生成依据的文章数。
-- 对话指定公众号博主时，`StyleService.get_prompt(session, account)` 先查 `blogger_styles`，命中直接复用；未命中取该公众号最近 20 篇 `articles`，由生成助手写详细提示词、评分助手打分（满分 100），结果与分数一起落库。提示词模板在 `agents/prompts/blogger_style.py`，两个助手在 `agents/blogger_style.py`。
-- 大模型对话统一使用 LangChain 的 `ChatOpenAI`（`core/chat_model.py` 的 `create_chat_model` 按 `Configuration` 创建，`invoke_text` 调用 `ainvoke` 并提取文本，`invoke_message` 用于绑定工具的 ReAct 调用并返回完整 `AIMessage`），不再自建 HTTP 客户端；密钥只从 `Configuration` 读取。需要模型返回结构化数据时，一律通过 `core/chat_model.py` 的 `invoke_structured` 调用 `model.with_structured_output(Pydantic模型, method="json_mode")` 并直接拿到校验后的 Pydantic 实例（评分 `StyleScore`），不使用手写 JSON 解析或 `JsonOutputParser`；模型调用错误转 `LLMError`，结构化解析或校验失败转 `StructuredOutputError(LLMError)`。
-- 所有对话消息组装必须使用消息类 `SystemMessage` / `HumanMessage` / `AIMessage`（`langchain_core.messages`，LangGraph 节点、checkpoint 与测试统一沿用这套消息类型），禁止用 `{"role": "...", "content": "..."}` 字典拼装消息；prompt 构造函数统一返回 `list[BaseMessage]`，`invoke_text` 只接收 `Sequence[BaseMessage]`，历史消息复制与节点追加也使用消息类。
-- 提示词与模型可见文本模板统一放在 `agents/prompts/` 下（对话与标题在 `prompts/chat.py`，工具结果在 `prompts/tools.py`），凡需动态注入的内容都写成模板字符串里的 `{变量名}` 占位符，在调用处用 `.format(变量名=值)` 渲染后传入消息类；禁止用 f-string、`+`、`join` 拼接固定文案与变量来拼装 prompt（包括 system / user 文本与资料条目模板）。不含变量的静态提示词原样复用，不调用 `.format()`；模板中若出现 JSON 示例等字面量花括号，必须写成 `{{`、`}}`。
-- 博主对话编排在 `agents/graph.py`（ReAct）：`load_style`（按公众号读取或生成风格提示词）→ `prepare`（把本轮输入追加为 HumanMessage）→ `agent`（system 提示词注入博主风格，用 `llm.bind_tools` 绑定 `search_rag` / `search_articles` / `search_yuanbao` 三个工具，由模型决定调用工具或直接回答）⇄ `tools`（LangGraph `ToolNode` 执行 `tool_calls`，把 `ToolMessage` 回传给模型查看，模型据此继续检索或作答，单轮最多 `MAX_TOOL_ROUNDS` 轮，轮次只统计本轮最后一条 `HumanMessage` 之后的消息）→ `finalize`（取最终回答，工具中间消息照常保留在 `messages` 与 checkpoint 中）。三个工具在 `agents/tools.py` 用 `@tool` 注册，通过 `ToolRuntime` 读取 `ChatContext`（会话、模型、服务与 `ToolTrace`）及 `runtime.state["account"]`，工具结果文本模板在 `agents/prompts/tools.py`；工具异常转为错误说明文本返回给模型，不中断 ReAct 循环，同时把失败记录写入 `ToolTrace.errors`；工具调用轨迹与检索结果保存在 `ChatContext.trace`（不进入 checkpoint），由服务层组装响应。状态与上下文见 `agents/state.py`。
-- 会话与 thread_id：`conversations` 表存 `thread_id`（主键）、`user_id`、`account`、`title`。首轮对话不传 `thread_id`，服务新建会话并生成 `thread_id`，首轮结束后由对话命名助手 `ConversationNamer` 根据第一句输入生成简短标题（失败回退截断输入）落库并返回前端；续聊传 `thread_id` 与 `input`（`account` 可省略）复用同一 checkpoint 线程并校验会话归属，标题不再重复生成。
-- 外网搜索走 `core/web_search.py` 的 `YuanbaoSearchClient`（腾讯云元宝搜索 SearchPro，APIKEY 鉴权），密钥与地址只从 `Configuration` 读取；搜索结果重组为标题、链接、来源、时间与摘要。
-- 文章全文获取用 `ArticleService.get_by_title(session, account, title)`：按标题精确匹配当前公众号的文章（`normalize_title` 去掉首尾书名号、引号与多余空白后等值匹配，不做关键词字符匹配），返回完整 `content`；`search_articles` 工具只接受 `title` 参数，提示词要求模型先用 `search_rag` 检索，RAG 片段不足时再原样传入 RAG 命中结果里的文章标题获取全文，工具结果不截断正文，未命中提示模型直接使用 RAG 片段。
-- 流式对话：`ChatStreamService` 用 `POST /chat/stream` 同步准备会话后，启动后台 `asyncio.Task` 跑图并把事件写入 `StreamBroker`，SSE 接口只负责按 `last_id` 游标转发（阶段 `status`、增量 `delta`、结束 `done` / `error` / `cancelled`），支持断线续传与取消生成；当前实现为进程内 `InMemoryStreamBroker`（`OrderedDict` 限量保留事件流），切换 Redis 只需按 `StreamBroker` 协议新增实现并替换 `dependencies.get_stream_broker`。
-- 对话阶段事件：`ChatContext.emit` 在图节点与工具执行时发出 `status`（load_style / style_ready / thinking / tool_call / tool / tool_done 等），最终回答由流服务按 `chunk_size` 切片以 `delta` 推送，结束发 `done`（`ChatResult.to_dict()`）。
-- 历史对话：`ConversationService` 按 `updated_at desc` 返回当前用户的会话列表，消息历史从 checkpoint 读取（`HumanMessage` → user，无 `tool_calls` 的 `AIMessage` → assistant），删除会话同时清理 `conversations` 记录、对应 thread 的 token 统计与 checkpoint 线程。
-- token 统计：`TokenUsage`（`core/chat_model.py`）从每次模型返回消息的 `usage_metadata`（回退 `response_metadata.token_usage`）提取输入、输出与合计 token，`ChatContext.usage` 累加本轮 ReAct 多轮调用；`ChatService.run_conversation` 结束时由 `UsageService.record` 更新两张独立统计表：`user_usage_stats`（按 `user_id`：累计 token、总对话次数、今日对话次数与日期，跨天归零）与 `thread_usage_stats`（按 `thread_id`：归属 `user_id`、对话的公众号 `account`、累计 token 与对话次数），每次对话调用计一次；对话响应与流式 `done` 事件带 `token_usage:{prompt_tokens, completion_tokens, total_tokens}`。
-- 意见反馈：`feedbacks` 表记录 `id`、`user_id`（外键，仅后台留存）与 `content`，响应模型 `FeedbackRead` 只返回 `id / content / created_at`，不暴露提交用户。`FeedbackService.list_today` 按服务所在时区的「今天」划分 UTC 日区间，按 `created_at desc` 分页（`offset / limit`，默认每页 10 条，`limit` 上限 50），返回 `{items, has_more}`；内容去空白后为空返回 400 `feedback_empty`，超过 500 字返回 400 `feedback_too_long`。
-- 前端入口与路由：仅 `/`（`ChatPage`）一个路由，其余路径重定向到 `/`；`stores/auth.ts` 的 `ensureSession()` 去重并发地完成自动登录，聊天页启动失败时展示重试面板；侧边栏退出后清 token 并重新自动登录当前设备账号。
-- 前端主题：`stores/theme.ts` 管理 `light / dark / system` 三态并持久化到 localStorage，通过 `html[theme-mode='dark']` 触发 TDesign 暗色变量、`data-theme` 与 CSS 变量（`--wc-*`）切换自定义配色，`system` 跟随 `prefers-color-scheme` 变化；`index.html` 内联脚本在挂载前应用主题避免闪烁。
-- 所有会话、知识库、记忆查询必须带 `user_id` 条件，避免越权。
-- 运行日志统一用 loguru：`core/logging.py` 导出 `logger` 与幂等的 `setup_logging()`（CLI `main()` 与 FastAPI `create_app()` 启动时初始化，输出到 stderr，格式 `时间 | 级别 | 模块 - 消息`）；只在关键阶段打简短中文日志指明执行进度（会话准备、`load_style` / `agent` / `finalize` 节点、工具查询与返回条数、对话标题），工具异常用 `logger.warning`，不逐条打印消息内容或大段文本。
-
 ## 鉴权设计
 
 - 表：`users`（id UUID、username、email、device_id、hashed_password、nickname、is_active、is_superuser、last_login_at、时间戳）、`refresh_tokens`（jti 唯一、user_id 外键级联删除、expires_at、revoked_at）。
