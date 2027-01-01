@@ -13,8 +13,9 @@ from app.core import security
 from app.core.db import get_session_factory
 from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.models import User
+from app.services.chat_service import ChatService
 
-__all__ = ["bearer_scheme", "get_current_user", "get_db"]
+__all__ = ["bearer_scheme", "get_chat_service", "get_current_user", "get_db"]
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -40,3 +41,8 @@ async def get_current_user(
     if not user.is_active:
         raise ForbiddenError("账号已被禁用", code="user_disabled")
     return user
+
+
+def get_chat_service() -> ChatService:
+    """提供博主对话服务实例，便于接口层注入与测试覆盖。"""
+    return ChatService()

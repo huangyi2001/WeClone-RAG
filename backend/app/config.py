@@ -59,6 +59,10 @@ class Configuration(BaseModel):
     rerank_base_url: str = ""
     rerank_api_key: SecretStr = SecretStr("")
 
+    yuanbao_search_api_key: SecretStr = SecretStr("")
+    yuanbao_search_url: str = "https://api.wsa.cloud.tencent.com/SearchPro"
+    yuanbao_search_count: int = 5
+
     lancedb_uri: str = "data/lancedb"
     lancedb_table: str = "kb_chunks"
 
