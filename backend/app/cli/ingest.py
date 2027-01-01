@@ -1,0 +1,119 @@
+"""ingest 命令：把 Markdown 切块并向量化写入 LanceDB。
+
+用法::
+
+    PYTHONPATH=backend python3 -m app.cli ingest "/path/to/xxx.md"
+    PYTHONPATH=backend python3 -m app.cli ingest "/path/to/markdown_dir"
+    PYTHONPATH=backend python3 -m app.cli ingest "/path/to/markdown_dir" --success-dir /path/to/success
+
+参数 ``md_path`` 可传单个文件或目录，``--batch-size`` 指定每批请求的文本条数。
+目录模式会递归处理所有 ``.md`` 文件，成功一个移动一个到 ``<目录>/success``，
+中断后重跑即可继续。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import typer
+
+from app.cli import cli
+from app.rag.embedding import EmbeddingError
+from app.services.ingest_service import DirectoryIngestResult, IngestResult, IngestService
+
+
+def _echo_progress(done: int, total: int) -> None:
+    """打印当前文件的向量化进度。"""
+    typer.echo(f"  向量化进度 {done}/{total}")
+
+
+def _echo_result(result: IngestResult) -> None:
+    """打印单文件入库结果摘要。"""
+    typer.echo(f"来源文件 : {result.source}")
+    typer.echo(f"切块数量 : {result.chunks}")
+    typer.echo(f"请求批次 : {result.batches}")
+    typer.echo(f"目标表   : {result.table}")
+    typer.echo(f"表内总数 : {result.total}")
+
+
+def _echo_directory_result(result: DirectoryIngestResult) -> None:
+    """打印目录批量入库结果摘要。"""
+    typer.echo(f"处理目录 : {result.directory}")
+    typer.echo(f"待处理文件: {result.files_found} | 成功: {result.files_succeeded} | 失败: {len(result.failed)}")
+    typer.echo(f"成功文件目录: {result.success_dir}")
+    typer.echo(f"新增切块 : {result.chunks}")
+    typer.echo(f"目标表   : {result.table}")
+    typer.echo(f"表内总数 : {result.total}")
+    for relative, error in result.failed:
+        typer.echo(f"失败文件保留在原目录待重试: {relative} -> {error}", err=True)
+
+
+@cli.command()
+def ingest(
+    md_path: Path = typer.Argument(
+        ...,
+        exists=True,
+        file_okay=True,
+        dir_okay=True,
+        readable=True,
+        help="要向量化的 Markdown 文件或目录路径",
+    ),
+    batch_size: int | None = typer.Option(
+        None, "--batch-size", min=1, help="每批请求向量接口的文本条数，默认取配置"
+    ),
+    success_dir: Path | None = typer.Option(
+        None,
+        "--success-dir",
+        help="目录模式下成功文件移动到的目录，默认是 <目录>/success",
+    ),
+) -> None:
+    """切块 Markdown、调用腾讯云向量接口并写入 LanceDB，支持文件或目录。"""
+    service = IngestService(batch_size=batch_size)
+    if md_path.is_dir():
+        _ingest_directory(service, md_path, success_dir)
+        return
+
+    if success_dir is not None:
+        typer.echo("--success-dir 仅支持目录模式", err=True)
+        raise typer.Exit(code=1)
+
+    typer.echo(f"开始处理: {md_path}")
+    try:
+        result = service.ingest_markdown(md_path, progress=_echo_progress)
+    except (EmbeddingError, ValueError, OSError) as exc:
+        typer.echo(f"入库失败: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    _echo_result(result)
+
+
+def _ingest_directory(
+    service: IngestService,
+    directory: Path,
+    success_dir: Path | None,
+) -> None:
+    """执行目录模式入库，打印逐文件进度与汇总，有失败时以非零码退出。"""
+    root = directory.expanduser().resolve()
+    total_files = len(service.list_markdown_files(root, success_dir=success_dir))
+    if total_files == 0:
+        typer.echo(f"目录中没有待处理的 Markdown 文件: {root}")
+        return
+
+    def on_file_start(path: Path, index: int, total: int) -> None:
+        """打印当前处理的文件序号与相对路径。"""
+        typer.echo(f"[{index}/{total}] 处理文件: {path.relative_to(root)}")
+
+    typer.echo(f"开始处理目录: {root}（共 {total_files} 个文件）")
+    try:
+        result = service.ingest_directory(
+            root,
+            success_dir=success_dir,
+            on_file_start=on_file_start,
+            progress=_echo_progress,
+        )
+    except (NotADirectoryError, OSError) as exc:
+        typer.echo(f"目录处理失败: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    _echo_directory_result(result)
+    if result.failed:
+        raise typer.Exit(code=1)

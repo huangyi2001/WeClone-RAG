@@ -34,7 +34,7 @@ backend/app/
 ├── workers/         后台任务：ingest_worker / memory_worker
 ├── utils/           辅助模块（当前含 MarkdownChunker）
 ├── dependencies.py  get_db / get_current_user
-├── cli.py           命令行工具（ingest / rag_query / stats / optimize）
+├── cli/             命令行工具，每个子命令一个文件（ingest / rag_query / stats / optimize / help）
 ├── config.py        Configuration 配置类
 └── main.py          FastAPI 入口
 backend/tests/       unit / integration，conftest.py 负责把 backend 加入 sys.path
