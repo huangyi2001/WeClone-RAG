@@ -40,7 +40,7 @@ class UserUsageStat(Base, TimestampMixin):
 
 
 class ThreadUsageStat(Base, TimestampMixin):
-    """每个对话 thread_id 的累计 token 消耗与对话次数，同时记录归属用户。"""
+    """每个对话 thread_id 的累计 token 消耗与对话次数，同时记录归属用户与公众号。"""
 
     __tablename__ = "thread_usage_stats"
 
@@ -48,6 +48,7 @@ class ThreadUsageStat(Base, TimestampMixin):
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
+    account: Mapped[str] = mapped_column(String(128), default="", server_default="")
     prompt_tokens: Mapped[int] = mapped_column(
         BigInteger, default=0, server_default="0", nullable=False
     )

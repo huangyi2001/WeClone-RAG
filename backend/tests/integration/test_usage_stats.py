@@ -176,6 +176,7 @@ async def _daily_reset_flow() -> None:
                 session,
                 user_id=user.id,
                 thread_id="thread-a",
+                account="金渐成",
                 usage=TokenUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
                 today=date(2027, 1, 1),
             )
@@ -183,6 +184,7 @@ async def _daily_reset_flow() -> None:
                 session,
                 user_id=user.id,
                 thread_id="thread-a",
+                account="金渐成",
                 usage=TokenUsage(prompt_tokens=20, completion_tokens=10, total_tokens=30),
                 today=date(2027, 1, 2),
             )
@@ -199,6 +201,7 @@ async def _daily_reset_flow() -> None:
             assert user_stat.today_conversation_count == 1
             assert user_stat.today_date == date(2027, 1, 2)
             assert thread_stat.user_id == user.id
+            assert thread_stat.account == "金渐成"
             assert thread_stat.total_tokens == 45
             assert thread_stat.conversation_count == 2
     finally:

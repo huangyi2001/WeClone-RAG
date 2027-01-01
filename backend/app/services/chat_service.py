@@ -186,6 +186,7 @@ class ChatService:
             session,
             user_id=conversation.user_id,
             thread_id=conversation.thread_id,
+            account=conversation.account,
             usage=context.usage,
         )
         logger.info(

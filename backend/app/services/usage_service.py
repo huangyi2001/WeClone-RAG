@@ -23,6 +23,7 @@ class UsageService:
         user_id: uuid.UUID,
         thread_id: str,
         usage: TokenUsage,
+        account: str = "",
         today: date | None = None,
     ) -> None:
         """累加一次对话的 token 用量与调用次数，用户今日次数跨天自动归零后重新计数。"""
@@ -53,12 +54,15 @@ class UsageService:
             thread_stat = ThreadUsageStat(
                 thread_id=thread_id,
                 user_id=user_id,
+                account=account,
                 prompt_tokens=0,
                 completion_tokens=0,
                 total_tokens=0,
                 conversation_count=0,
             )
             session.add(thread_stat)
+        elif account:
+            thread_stat.account = account
         thread_stat.prompt_tokens += usage.prompt_tokens
         thread_stat.completion_tokens += usage.completion_tokens
         thread_stat.total_tokens += usage.total_tokens
