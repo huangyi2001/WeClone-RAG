@@ -15,7 +15,18 @@ import typer
 
 cli = typer.Typer(add_completion=False, help="WeClone-RAG 命令行工具")
 
-from app.cli import chat, graph, help_cmd, ingest, ingest_articles, init_db, optimize, rag_query, stats
+from app.cli import (
+    chat,
+    create_user,
+    graph,
+    help_cmd,
+    ingest,
+    ingest_articles,
+    init_db,
+    optimize,
+    rag_query,
+    stats,
+)
 
 
 def main() -> None:

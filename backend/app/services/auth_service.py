@@ -72,6 +72,7 @@ async def register_user(
     email: str,
     password: str,
     nickname: str | None = None,
+    is_superuser: bool = False,
 ) -> User:
     """注册新用户，用户名或邮箱重复时抛 ConflictError。"""
     username = username.strip()
@@ -86,6 +87,7 @@ async def register_user(
         email=email,
         hashed_password=security.hash_password(password),
         nickname=nickname.strip() if nickname else None,
+        is_superuser=is_superuser,
     )
     session.add(user)
     await session.commit()
