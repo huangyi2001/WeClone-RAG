@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 
 import ThemeToggle from '@/components/ThemeToggle.vue'
@@ -18,10 +17,8 @@ import {
   startChatStream,
 } from '@/lib/http'
 import { followChatStream } from '@/lib/stream'
-import { authState, logout, restoreUser } from '@/stores/auth'
+import { authState, ensureSession, logout } from '@/stores/auth'
 import type { ChatDonePayload, Conversation, UiMessage } from '@/types/chat'
-
-const router = useRouter()
 
 const conversations = ref<Conversation[]>([])
 const accounts = ref<string[]>([])
@@ -33,6 +30,7 @@ const loadingHistory = ref(false)
 const sidebarOpen = ref(false)
 const feedbackOpen = ref(false)
 const currentStreamId = ref<string | null>(null)
+const bootError = ref('')
 
 let abortController: AbortController | null = null
 let messageSeq = 0
@@ -312,21 +310,33 @@ async function handleStop(): Promise<void> {
   }, 1000)
 }
 
+async function bootstrap(): Promise<void> {
+  try {
+    await ensureSession()
+    bootError.value = ''
+  } catch (error) {
+    bootError.value = errorMessage(error, '自动登录失败，请稍后重试')
+    return
+  }
+  await Promise.all([loadConversations(), loadAccounts()])
+}
+
+function handleRetryBoot(): void {
+  bootError.value = ''
+  void bootstrap()
+}
+
 async function handleLogout(): Promise<void> {
   if (streaming.value) {
     await handleStop()
   }
   await logout()
-  await router.replace({ name: 'login' })
+  resetChat()
+  await bootstrap()
 }
 
-onMounted(async () => {
-  const user = await restoreUser()
-  if (!user) {
-    await router.replace({ name: 'login' })
-    return
-  }
-  await Promise.all([loadConversations(), loadAccounts()])
+onMounted(() => {
+  void bootstrap()
 })
 
 onBeforeUnmount(() => {
@@ -335,7 +345,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="chat-layout">
+  <div v-if="bootError" class="boot-error">
+    <div class="boot-error-card">
+      <p class="boot-error-title">暂时无法连接服务</p>
+      <p class="boot-error-message">{{ bootError }}</p>
+      <button type="button" class="boot-retry" @click="handleRetryBoot">重试</button>
+    </div>
+  </div>
+  <div v-else class="chat-layout">
     <ChatSidebar
       :conversations="conversations"
       :active-thread-id="activeThreadId"
@@ -610,5 +627,54 @@ onBeforeUnmount(() => {
   .composer-dock {
     padding: 8px 12px 16px;
   }
+}
+
+.boot-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+  padding: 24px;
+  background: var(--wc-surface);
+}
+
+.boot-error-card {
+  width: min(100%, 380px);
+  padding: 28px 26px;
+  border: 1px solid var(--wc-composer-border);
+  border-radius: 20px;
+  background: var(--wc-surface);
+  box-shadow: var(--wc-shadow-composer);
+  text-align: center;
+}
+
+.boot-error-title {
+  margin: 0 0 8px;
+  color: var(--wc-text-strong);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.boot-error-message {
+  margin: 0 0 20px;
+  color: var(--wc-text-secondary);
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.boot-retry {
+  min-width: 112px;
+  height: 40px;
+  border: none;
+  border-radius: 12px;
+  background: var(--wc-brand);
+  color: var(--wc-on-brand);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.boot-retry:hover {
+  background: var(--wc-brand-strong);
 }
 </style>

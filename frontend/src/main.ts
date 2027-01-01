@@ -9,10 +9,13 @@ import './styles/main.css'
 
 initTheme()
 
+let reloading = false
 window.addEventListener('auth:expired', () => {
-  if (router.currentRoute.value.name !== 'login') {
-    void router.replace({ name: 'login' })
+  if (reloading) {
+    return
   }
+  reloading = true
+  window.location.reload()
 })
 
 createApp(App).use(router).use(TDesign).mount('#app')

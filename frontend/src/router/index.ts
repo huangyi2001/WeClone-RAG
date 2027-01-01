@@ -1,23 +1,15 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
-import { getAccessToken } from '@/lib/http'
 import ChatPage from '@/pages/ChatPage.vue'
-import LoginPage from '@/pages/LoginPage.vue'
+import { ensureSession } from '@/stores/auth'
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
     {
-      path: '/login',
-      name: 'login',
-      component: LoginPage,
-      meta: { guest: true },
-    },
-    {
       path: '/',
       name: 'chat',
       component: ChatPage,
-      meta: { requiresAuth: true },
     },
     {
       path: '/:pathMatch(.*)*',
@@ -26,13 +18,11 @@ const router = createRouter({
   ],
 })
 
-router.beforeEach((to) => {
-  const hasToken = Boolean(getAccessToken())
-  if (to.meta.requiresAuth && !hasToken) {
-    return { name: 'login' }
-  }
-  if (to.meta.guest && hasToken) {
-    return { name: 'chat' }
+router.beforeEach(async () => {
+  try {
+    await ensureSession()
+  } catch {
+    // 自动登录失败时仍放行，由聊天页展示错误状态并允许重试
   }
   return true
 })

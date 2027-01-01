@@ -38,7 +38,7 @@ backend/app/
 ├── config.py        Configuration 配置类
 └── main.py          FastAPI 入口
 backend/tests/       unit / integration，conftest.py 负责把 backend 加入 sys.path
-frontend/src/        pages（LoginPage / ChatPage）/ features/chat/components（ChatSidebar / ChatMessages / ChatComposer / FeedbackDialog）/ components（ThemeToggle）/ lib（http / stream / markdown / device）/ stores（auth / theme）/ router / types / styles
+frontend/src/        pages（ChatPage）/ features/chat/components（ChatSidebar / ChatMessages / ChatComposer / FeedbackDialog）/ components（ThemeToggle）/ lib（http / stream / markdown / device）/ stores（auth / theme）/ router / types / styles
 data/                本地数据（uploads / pg / redis / lancedb），不入库
 scripts/  docs/
 ```
@@ -69,6 +69,7 @@ scripts/  docs/
 - 历史对话：`ConversationService` 按 `updated_at desc` 返回当前用户的会话列表，消息历史从 checkpoint 读取（`HumanMessage` → user，无 `tool_calls` 的 `AIMessage` → assistant），删除会话同时清理 `conversations` 记录、对应 thread 的 token 统计与 checkpoint 线程。
 - token 统计：`TokenUsage`（`core/chat_model.py`）从每次模型返回消息的 `usage_metadata`（回退 `response_metadata.token_usage`）提取输入、输出与合计 token，`ChatContext.usage` 累加本轮 ReAct 多轮调用；`ChatService.run_conversation` 结束时由 `UsageService.record` 更新两张独立统计表：`user_usage_stats`（按 `user_id`：累计 token、总对话次数、今日对话次数与日期，跨天归零）与 `thread_usage_stats`（按 `thread_id`：归属 `user_id`、对话的公众号 `account`、累计 token 与对话次数），每次对话调用计一次；对话响应与流式 `done` 事件带 `token_usage:{prompt_tokens, completion_tokens, total_tokens}`。
 - 意见反馈：`feedbacks` 表记录 `id`、`user_id`（外键，仅后台留存）与 `content`，响应模型 `FeedbackRead` 只返回 `id / content / created_at`，不暴露提交用户。`FeedbackService.list_today` 按服务所在时区的「今天」划分 UTC 日区间，按 `created_at desc` 分页（`offset / limit`，默认每页 10 条，`limit` 上限 50），返回 `{items, has_more}`；内容去空白后为空返回 400 `feedback_empty`，超过 500 字返回 400 `feedback_too_long`。
+- 前端入口与路由：仅 `/`（`ChatPage`）一个路由，其余路径重定向到 `/`；`stores/auth.ts` 的 `ensureSession()` 去重并发地完成自动登录，聊天页启动失败时展示重试面板；侧边栏退出后清 token 并重新自动登录当前设备账号。
 - 前端主题：`stores/theme.ts` 管理 `light / dark / system` 三态并持久化到 localStorage，通过 `html[theme-mode='dark']` 触发 TDesign 暗色变量、`data-theme` 与 CSS 变量（`--wc-*`）切换自定义配色，`system` 跟随 `prefers-color-scheme` 变化；`index.html` 内联脚本在挂载前应用主题避免闪烁。
 - 所有会话、知识库、记忆查询必须带 `user_id` 条件，避免越权。
 - 运行日志统一用 loguru：`core/logging.py` 导出 `logger` 与幂等的 `setup_logging()`（CLI `main()` 与 FastAPI `create_app()` 启动时初始化，输出到 stderr，格式 `时间 | 级别 | 模块 - 消息`）；只在关键阶段打简短中文日志指明执行进度（会话准备、`load_style` / `agent` / `finalize` 节点、工具查询与返回条数、对话标题），工具异常用 `logger.warning`，不逐条打印消息内容或大段文本。
@@ -82,7 +83,7 @@ scripts/  docs/
 - 错误码：`invalid_credentials` 401、`not_authenticated` 401、`invalid_token` / `token_expired` / `invalid_token_type` 401、`invalid_refresh_token` 401、`user_disabled` 403、`username_exists` / `email_exists` 409。
 - 校验规则：username 2-32 位字母数字下划线；password 8-72 位（bcrypt 上限 72 字节）；email 会小写归一化；login 的 `account` 支持用户名或邮箱。
 - 免密登录：`POST /auth/login` 的 `password` 可省略，不传时按用户名查找用户，不存在则自动创建（email 为空、随机密码 bcrypt 哈希），返回同一套 access / refresh token；用户名超 32 位返回 400 `username_too_long`。
-- 设备登录（免费测试阶段）：`POST /auth/login` 仅传 `device_id`（8-64 位）时，按 `users.device_id` 唯一键查找已绑定用户，不存在则创建虚拟账号（用户名 `guest_` + 8 位随机十六进制，email 为空、随机密码 bcrypt 哈希）并绑定该设备；同一设备再次登录复用同一账号，不同设备互相隔离。同时传 `account` 时仍按账号登录。响应不返回 `device_id`。前端 `lib/device.ts` 用 `localStorage` 持久化 `crypto.randomUUID()` 生成设备 ID，登录页无输入框，一键即可进入。
+- 设备登录（免费测试阶段）：`POST /auth/login` 仅传 `device_id`（8-64 位）时，按 `users.device_id` 唯一键查找已绑定用户，不存在则创建虚拟账号（用户名 `guest_` + 8 位随机十六进制，email 为空、随机密码 bcrypt 哈希）并绑定该设备；同一设备再次登录复用同一账号，不同设备互相隔离。同时传 `account` 时仍按账号登录。响应不返回 `device_id`。前端无登录页：`lib/device.ts` 用 `localStorage` 持久化 `crypto.randomUUID()` 生成设备 ID，路由守卫在进入 `/` 前调用 `ensureSession()`（失效 token 先 `restoreUser`，否则设备登录）自动建号/恢复账号进入聊天页；token 失效且刷新失败时由 `auth:expired` 触发页面重载重新设备登录。
 
 ## 接口一览
 

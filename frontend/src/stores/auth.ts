@@ -27,6 +27,30 @@ export async function login(): Promise<void> {
   authState.user = await fetchMe()
 }
 
+let ensuring: Promise<UserInfo> | null = null
+
+export async function ensureSession(): Promise<UserInfo> {
+  if (authState.user && authState.accessToken) {
+    return authState.user
+  }
+  if (!ensuring) {
+    ensuring = (async () => {
+      const restored = await restoreUser()
+      if (restored) {
+        return restored
+      }
+      await login()
+      if (!authState.user) {
+        throw new Error('自动登录失败')
+      }
+      return authState.user
+    })().finally(() => {
+      ensuring = null
+    })
+  }
+  return ensuring
+}
+
 export async function restoreUser(): Promise<UserInfo | null> {
   if (!authState.accessToken) {
     authState.accessToken = getAccessToken()
