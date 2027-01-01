@@ -20,18 +20,25 @@ from app.agents.prompts.tools import (
 from app.agents.state import ChatContext
 from app.core.logging import logger
 
-__all__ = ["CHAT_TOOLS", "search_articles", "search_rag", "search_yuanbao"]
+__all__ = ["CHAT_TOOLS", "RAG_CONTEXT_LINES", "search_articles", "search_rag", "search_yuanbao"]
+
+RAG_CONTEXT_LINES = 3
 
 
 @tool
 async def search_rag(query: str, runtime: ToolRuntime[ChatContext]) -> str:
-    """检索公众号知识库（RAG）的零散片段，适合查具体观点、案例、金句与细节论据。query 为检索词或问句。"""
+    """检索公众号知识库（RAG）的零散片段，适合查具体观点、案例、金句与细节论据；每条命中会附带原文上下各 3 行上下文。query 为检索词或问句。"""
     context = runtime.context
     arguments: dict[str, Any] = {"query": query}
     record = context.trace.start_call("search_rag", arguments)
     logger.info("tools | search_rag 查询：{}", query)
     try:
-        hits = await asyncio.to_thread(context.rag_service.search, query, top_k=context.rag_top_k)
+        hits = await asyncio.to_thread(
+            context.rag_service.search,
+            query,
+            top_k=context.rag_top_k,
+            context_lines=RAG_CONTEXT_LINES,
+        )
     except Exception as exc:
         error = _format_error(exc)
         context.trace.mark_failed(record)
@@ -40,7 +47,7 @@ async def search_rag(query: str, runtime: ToolRuntime[ChatContext]) -> str:
         return RAG_ERROR_PROMPT.format(error=error)
     records = [hit.to_dict() for hit in hits]
     context.trace.rag_hits.extend(records)
-    logger.info("tools | search_rag 返回 {} 条", len(records))
+    logger.info("tools | search_rag 返回 {} 条（每条附上下各 {} 行）", len(records), RAG_CONTEXT_LINES)
     return format_rag_hits(records)
 
 

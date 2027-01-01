@@ -196,3 +196,32 @@ class LanceVectorStore:
         if where:
             query = query.where(where)
         return list(query.to_list())
+
+    def fetch_range(
+        self,
+        vector: Sequence[float],
+        *,
+        source: str,
+        start: int,
+        end: int,
+    ) -> list[dict[str, Any]]:
+        """取出同一来源中 chunk_index 落在 [start, end] 的记录，按 chunk_index 升序返回。
+
+        LanceDB 的标量过滤查询需附着在向量检索上，这里复用查询向量并借 limit 取全区间行；
+        区间内返回的行数由索引范围决定，不关心距离排序。
+        """
+        if not self.db.table_exists([self.table_name]) or start > end:
+            return []
+        where = (
+            f"source = '{_escape_filter(source)}' "
+            f"AND chunk_index >= {int(start)} AND chunk_index <= {int(end)}"
+        )
+        rows = list(
+            self.db.open_table(self.table_name)
+            .search(list(vector))
+            .where(where)
+            .limit(end - start + 1)
+            .to_list()
+        )
+        rows.sort(key=lambda row: int(row.get("chunk_index", 0)))
+        return rows

@@ -8,6 +8,7 @@ from typing import Any
 __all__ = [
     "MAX_ARTICLE_CHARS",
     "MAX_RAG_CHARS",
+    "MAX_RAG_CONTEXT_CHARS",
     "MAX_WEB_CHARS",
     "format_articles",
     "format_rag_hits",
@@ -15,6 +16,7 @@ __all__ = [
 ]
 
 MAX_RAG_CHARS = 800
+MAX_RAG_CONTEXT_CHARS = 200
 MAX_ARTICLE_CHARS = 3000
 MAX_WEB_CHARS = 1000
 
@@ -23,8 +25,10 @@ RAG_RESULT_PROMPT = """RAG 知识库命中 {count} 条片段：
 {items}"""
 RAG_EMPTY_PROMPT = "RAG 知识库没有检索到相关内容。"
 RAG_ERROR_PROMPT = "RAG 检索失败：{error}。请视为本次没有检索到内容，可以改用其他工具或直接回答。"
-RAG_HIT_TEMPLATE = "[{index}] {meta}\n{text}"
-RAG_HIT_NO_META_TEMPLATE = "[{index}]\n{text}"
+RAG_HIT_TEMPLATE = "[{index}] {meta}\n{body}"
+RAG_HIT_NO_META_TEMPLATE = "[{index}]\n{body}"
+RAG_HIT_LINE_TEMPLATE = "【命中】{text}"
+RAG_CONTEXT_TRUNCATED_TEMPLATE = "{text}…"
 RAG_AUTHOR_TEMPLATE = "作者：{author}"
 RAG_TIME_TEMPLATE = "时间：{time}"
 
@@ -92,7 +96,7 @@ def format_web_results(query: str, results: Sequence[dict[str, Any]]) -> str:
 
 
 def _format_rag_hit(hit: dict[str, Any], index: int) -> str:
-    """把一条 RAG 命中格式化为带标题、作者与时间的片段。"""
+    """把一条 RAG 命中格式化为带标题、作者、时间及上下各 N 行原文的片段，命中行以标记区分。"""
     title = str(hit.get("title") or "").strip()
     author = str(hit.get("author") or "").strip()
     time = str(hit.get("time") or "").strip()
@@ -102,12 +106,21 @@ def _format_rag_hit(hit: dict[str, Any], index: int) -> str:
     if time:
         meta_parts.append(RAG_TIME_TEMPLATE.format(time=time))
     meta = " | ".join(part for part in meta_parts if part)
-    template = RAG_HIT_TEMPLATE if meta else RAG_HIT_NO_META_TEMPLATE
-    return template.format(
-        index=index,
-        meta=meta,
-        text=_truncate(str(hit.get("text") or ""), MAX_RAG_CHARS),
+    lines = [
+        _truncate_line(str(line), MAX_RAG_CONTEXT_CHARS)
+        for line in hit.get("before") or ()
+    ]
+    lines.append(
+        RAG_HIT_LINE_TEMPLATE.format(
+            text=_truncate(str(hit.get("text") or ""), MAX_RAG_CHARS)
+        )
     )
+    lines.extend(
+        _truncate_line(str(line), MAX_RAG_CONTEXT_CHARS)
+        for line in hit.get("after") or ()
+    )
+    template = RAG_HIT_TEMPLATE if meta else RAG_HIT_NO_META_TEMPLATE
+    return template.format(index=index, meta=meta, body="\n".join(lines))
 
 
 def _format_article(article: dict[str, Any], index: int) -> str:
@@ -143,3 +156,10 @@ def _truncate(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return text[:limit].rstrip() + "\n…（后文省略）"
+
+
+def _truncate_line(text: str, limit: int) -> str:
+    """截断过长的单行上下文，保持单行形式并标记省略。"""
+    if len(text) <= limit:
+        return text
+    return RAG_CONTEXT_TRUNCATED_TEMPLATE.format(text=text[:limit].rstrip())

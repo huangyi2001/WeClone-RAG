@@ -43,7 +43,7 @@ class ToolCallRead(BaseModel):
 
 
 class RagHitRead(BaseModel):
-    """一条 RAG 命中参考。"""
+    """一条 RAG 命中参考，before / after 为命中行上下各 N 行原文。"""
 
     id: str
     title: str
@@ -53,6 +53,8 @@ class RagHitRead(BaseModel):
     source: str
     chunk_index: int
     distance: float
+    before: list[str] = Field(default_factory=list)
+    after: list[str] = Field(default_factory=list)
 
 
 class ArticleRefRead(BaseModel):

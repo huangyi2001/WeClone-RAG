@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from app.config import Configuration, get_configuration
@@ -17,7 +17,7 @@ Embedder = Callable[[Sequence[str]], list[list[float]]]
 
 @dataclass(frozen=True, slots=True)
 class RagHit:
-    """一条检索命中结果。"""
+    """一条检索命中结果，before / after 为命中行在原文中的上下相邻行。"""
 
     id: str
     text: str
@@ -27,6 +27,8 @@ class RagHit:
     source: str
     chunk_index: int
     distance: float
+    before: tuple[str, ...] = ()
+    after: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """转成字典，便于序列化或打印。"""
@@ -39,6 +41,8 @@ class RagHit:
             "source": self.source,
             "chunk_index": self.chunk_index,
             "distance": self.distance,
+            "before": list(self.before),
+            "after": list(self.after),
         }
 
 
@@ -57,8 +61,15 @@ class RagService:
         self.embedder: Embedder = embedder or EmbeddingClient(self.settings).embed_texts
         self.store = store or LanceVectorStore(settings=self.settings)
 
-    def search(self, query: str, *, top_k: int = 5, where: str | None = None) -> list[RagHit]:
-        """把查询文本向量化，返回距离最近的 top_k 条知识块。"""
+    def search(
+        self,
+        query: str,
+        *,
+        top_k: int = 5,
+        where: str | None = None,
+        context_lines: int = 0,
+    ) -> list[RagHit]:
+        """把查询文本向量化，返回距离最近的 top_k 条知识块，context_lines > 0 时附带上下各 N 行原文。"""
         text = query.strip()
         if not text:
             raise ValueError("查询文本不能为空")
@@ -70,7 +81,7 @@ class RagService:
             raise ValueError(f"查询向量维度不符: 期望 {self.store.dimension}，实际 {len(vector)}")
 
         rows = self.store.search(vector, limit=top_k, where=where)
-        return [
+        hits = [
             RagHit(
                 id=str(row.get("id", "")),
                 text=str(row.get("text", "")),
@@ -83,3 +94,31 @@ class RagService:
             )
             for row in rows
         ]
+        if context_lines <= 0:
+            return hits
+        return [self._with_context(hit, vector, context_lines) for hit in hits]
+
+    def _with_context(self, hit: RagHit, vector: Sequence[float], context_lines: int) -> RagHit:
+        """按来源与 chunk_index 取出命中行上下各 context_lines 行，不跨越同一文件内的文章边界。"""
+        if not hit.source:
+            return hit
+        rows = self.store.fetch_range(
+            vector,
+            source=hit.source,
+            start=max(0, hit.chunk_index - context_lines),
+            end=hit.chunk_index + context_lines,
+        )
+        before: list[str] = []
+        after: list[str] = []
+        for row in rows:
+            index = int(row.get("chunk_index", 0))
+            if index == hit.chunk_index:
+                continue
+            if str(row.get("title", "")) != hit.title:
+                continue
+            line = str(row.get("text", ""))
+            if index < hit.chunk_index:
+                before.append(line)
+            else:
+                after.append(line)
+        return replace(hit, before=tuple(before), after=tuple(after))

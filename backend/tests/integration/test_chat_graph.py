@@ -28,7 +28,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.agents.chat_assistant import ConversationNamer, normalize_title
 from app.agents.graph import MAX_TOOL_ROUNDS, build_chat_graph
-from app.agents.tools import CHAT_TOOLS
+from app.agents.tools import CHAT_TOOLS, RAG_CONTEXT_LINES
 from app.config import Configuration
 from app.core.chat_model import LLMError
 from app.core.checkpoint import CheckpointerError, PostgresCheckpointer, to_psycopg_dsn
@@ -82,11 +82,20 @@ class FakeRagService:
         """保存预设命中与待抛出的异常。"""
         self.hits = hits or []
         self.calls: list[tuple[str, int]] = []
+        self.context_calls: list[int] = []
         self.error = error
 
-    def search(self, query: str, *, top_k: int = 5, where: str | None = None) -> list[RagHit]:
-        """记录检索词与 top_k，返回预设命中或抛出预设异常。"""
+    def search(
+        self,
+        query: str,
+        *,
+        top_k: int = 5,
+        where: str | None = None,
+        context_lines: int = 0,
+    ) -> list[RagHit]:
+        """记录检索词、top_k 与上下文行数，返回预设命中或抛出预设异常。"""
         self.calls.append((query, top_k))
+        self.context_calls.append(context_lines)
         if self.error is not None:
             raise self.error
         return self.hits
@@ -337,6 +346,7 @@ async def _react_flow() -> None:
         assert result.errors == []
 
         assert rag.calls == [("黄金 长期 观点", 4)]
+        assert rag.context_calls == [RAG_CONTEXT_LINES]
         assert articles.calls == [("金渐成", "黄金 逻辑", 2)]
         assert web.calls == [("今日金价 走势", 3)]
         assert llm.bound_tools[0] == ["search_rag", "search_articles", "search_yuanbao"]
