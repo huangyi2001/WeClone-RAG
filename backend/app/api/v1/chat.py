@@ -11,10 +11,10 @@ from app.dependencies import get_chat_service, get_current_user, get_db
 from app.models import User
 from app.schemas.chat import (
     ArticleRefRead,
-    ChatPlanRead,
     ChatRequest,
     ChatResponse,
     RagHitRead,
+    ToolCallRead,
     WebResultRead,
 )
 from app.services.chat_service import ChatResult, ChatService
@@ -50,7 +50,7 @@ def _to_response(result: ChatResult) -> ChatResponse:
         account=result.account,
         answer=result.answer,
         style_prompt=result.style_prompt,
-        plan=ChatPlanRead(**result.plan.to_dict()),
+        tool_calls=[ToolCallRead(**item) for item in result.tool_calls],
         rag_hits=[RagHitRead(**item) for item in result.rag_hits],
         articles=[
             ArticleRefRead(title=str(item.get("title", "")), time=str(item.get("time", "")))

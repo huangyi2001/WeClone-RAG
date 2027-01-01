@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import typer
 from sqlalchemy import select
@@ -43,26 +44,23 @@ async def _run(
 
 
 def _echo_result(result: ChatResult) -> None:
-    """打印会话信息、规划决策、检索数量、错误与最终回答。"""
-    plan = result.plan
+    """打印会话信息、模型触发的工具调用、参考资料数量、错误与最终回答。"""
     typer.echo(f"thread_id: {result.thread_id}")
     typer.echo(f"对话标题 : {result.title}")
     typer.echo(f"公众号   : {result.account}")
-    typer.echo(
-        f"检索计划 : RAG={plan.use_rag} 文章全文={plan.use_articles} 外网搜索={plan.use_web}"
-    )
-    if plan.use_rag:
-        typer.echo(f"  RAG 检索词: {plan.rag_query}")
-    if plan.use_articles:
-        typer.echo(f"  文章检索词: {plan.article_query}")
-    if plan.use_web:
-        typer.echo(f"  外网搜索词: {plan.web_query}")
+    if result.tool_calls:
+        for call in result.tool_calls:
+            status = "成功" if call["success"] else "失败"
+            arguments = json.dumps(call["arguments"], ensure_ascii=False)
+            typer.echo(f"工具调用 : {call['name']}({arguments}) [{status}]")
+    else:
+        typer.echo("工具调用 : 无（模型直接回答）")
     typer.echo(
         f"参考资料: RAG {len(result.rag_hits)} 条 | 文章 {len(result.articles)} 篇 | "
         f"外网 {len(result.web_results)} 条"
     )
     for error in result.errors:
-        typer.echo(f"检索降级: {error}", err=True)
+        typer.echo(f"工具降级: {error}", err=True)
     typer.echo("\n回答:")
     typer.echo(result.answer)
 
@@ -74,7 +72,7 @@ def chat(
     user: str = typer.Option(..., "--user", "-u", help="对话归属的登录用户名"),
     thread_id: str | None = typer.Option(None, "--thread-id", help="续聊时传入已有 thread_id"),
 ) -> None:
-    """按所选公众号博主的语气回答用户输入，自动规划并并行执行 RAG、文章全文与外网搜索。"""
+    """按所选公众号博主的语气回答用户输入，模型自主调用 RAG、文章全文与元宝搜索工具。"""
     try:
         result = asyncio.run(_run(user, account, user_input, thread_id))
     except Exception as exc:

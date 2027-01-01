@@ -25,7 +25,7 @@ backend/app/
 ├── api/v1/          接口层（auth / users / chat 已实现）
 ├── schemas/         Pydantic 请求响应模型
 ├── services/        服务层，承载业务编排（含 chat_service.py 对话编排）
-├── agents/          LangGraph：state / graph / nodes / tools / prompts / checkpoint；含博主风格助手 blogger_style.py、对话规划/模仿/命名助手 chat_assistant.py、对话图 graph.py
+├── agents/          LangGraph：state / graph / tools / prompts / checkpoint；含博主风格助手 blogger_style.py、ReAct 工具 tools.py、对话命名助手 chat_assistant.py、对话图 graph.py
 ├── streaming/       SSE 协议、producer、consumer
 ├── rag/             向量接口客户端 embedding.py 与 LanceDB 封装 vector_store.py
 ├── memory/          长期记忆抽取、存储、召回
@@ -49,15 +49,15 @@ scripts/  docs/
 - 服务层抛 `AppError` 子类（`core/exceptions.py`），`main.py` 的处理器统一返回 `{"code": "...", "message": "..."}`。
 - Agent 不直连数据库：只读写 state，外部能力通过 tools 或 service 获取。
 - checkpoint 与长期记忆分开存储，不混用；checkpoint 的 `thread_id` 取 `conversations.thread_id`。
-- 短期记忆用 LangGraph `AsyncPostgresSaver` 持久化到 PostgreSQL（`core/checkpoint.py` 按 `DATABASE_URL` 推导 psycopg 连接串，管理连接池并按事件循环缓存，首次使用自动 `setup()` 建表）；图状态 `ChatState.messages` 用 `add_messages` 累积历史消息，规划助手与模仿助手都会读取最近若干条历史，但 `ChatContext`（会话与各服务）不进入 checkpoint。
+- 短期记忆用 LangGraph `AsyncPostgresSaver` 持久化到 PostgreSQL（`core/checkpoint.py` 按 `DATABASE_URL` 推导 psycopg 连接串，管理连接池并按事件循环缓存，首次使用自动 `setup()` 建表）；图状态 `ChatState.messages` 用 `add_messages` 累积历史消息，agent 节点每轮都会带上 checkpoint 中的历史消息；`ChatContext`（会话、模型、各服务与工具轨迹）不进入 checkpoint，`finalize` 用 `RemoveMessage` 清理本轮工具调用的中间消息，让 checkpoint 只保留对话轮次。
 - 长期记忆在对话结束后由 memory_service 异步抽取，下一轮对话召回注入，不参与 RAG 引用展示。
 - RAG 与长期记忆共用 LanceDB，但分表：`kb_chunks`、`memories`。
 - 文章表 `articles` 存公众号单篇文章全文（account / title / author / published_at / content / source），`(account, title, published_at)` 唯一，支持按公众号与标题查询；博主风格表 `blogger_styles` 每个公众号一条，存风格提示词、0-100 分评分与生成依据的文章数。
 - 对话指定公众号博主时，`StyleService.get_prompt(session, account)` 先查 `blogger_styles`，命中直接复用；未命中取该公众号最近 20 篇 `articles`，由生成助手写详细提示词、评分助手打分（满分 100），结果与分数一起落库。提示词模板在 `agents/prompts/blogger_style.py`，两个助手在 `agents/blogger_style.py`。
-- 大模型对话统一使用 LangChain 的 `ChatOpenAI`（`core/chat_model.py` 的 `create_chat_model` 按 `Configuration` 创建，`invoke_text` 调用 `ainvoke` 并提取文本），不再自建 HTTP 客户端；密钥只从 `Configuration` 读取。需要模型返回结构化数据时，一律通过 `core/chat_model.py` 的 `invoke_structured` 调用 `model.with_structured_output(Pydantic模型, method="json_mode")` 并直接拿到校验后的 Pydantic 实例（检索规划 `ChatPlan`、评分 `StyleScore`），不使用手写 JSON 解析或 `JsonOutputParser`；模型调用错误转 `LLMError`，结构化解析或校验失败转 `StructuredOutputError(LLMError)`。
+- 大模型对话统一使用 LangChain 的 `ChatOpenAI`（`core/chat_model.py` 的 `create_chat_model` 按 `Configuration` 创建，`invoke_text` 调用 `ainvoke` 并提取文本，`invoke_message` 用于绑定工具的 ReAct 调用并返回完整 `AIMessage`），不再自建 HTTP 客户端；密钥只从 `Configuration` 读取。需要模型返回结构化数据时，一律通过 `core/chat_model.py` 的 `invoke_structured` 调用 `model.with_structured_output(Pydantic模型, method="json_mode")` 并直接拿到校验后的 Pydantic 实例（评分 `StyleScore`），不使用手写 JSON 解析或 `JsonOutputParser`；模型调用错误转 `LLMError`，结构化解析或校验失败转 `StructuredOutputError(LLMError)`。
 - 所有对话消息组装必须使用消息类 `SystemMessage` / `HumanMessage` / `AIMessage`（`langchain_core.messages`，LangGraph 节点、checkpoint 与测试统一沿用这套消息类型），禁止用 `{"role": "...", "content": "..."}` 字典拼装消息；prompt 构造函数统一返回 `list[BaseMessage]`，`invoke_text` 只接收 `Sequence[BaseMessage]`，历史消息复制与节点追加也使用消息类。
-- 提示词模板统一放在 `agents/prompts/` 下，凡需动态注入的内容都写成模板字符串里的 `{变量名}` 占位符，在调用处用 `.format(变量名=值)` 渲染后传入消息类；禁止用 f-string、`+`、`join` 拼接固定文案与变量来拼装 prompt（包括 system / user 文本与资料条目模板）。不含变量的静态提示词原样复用，不调用 `.format()`；模板中若出现 JSON 示例等字面量花括号，必须写成 `{{`、`}}`。
-- 博主对话编排在 `agents/graph.py`：`load_style`（按公众号读取或生成风格提示词）→ `plan`（规划助手通过结构化输出判断是否用 RAG / 文章全文 / 外网搜索并给出检索词，解析失败回退只用 RAG）→ `rag`、`articles`、`web` 三个节点并行 → `imitate`（语气模仿助手汇总风格、历史对话、问题与三路资料作答，并把本轮用户输入与回答追加进 `messages`）。三路节点各自捕获异常写入 `*_error` 并降级为空结果，不阻断回答；状态见 `agents/state.py`。
+- 提示词与模型可见文本模板统一放在 `agents/prompts/` 下（对话与标题在 `prompts/chat.py`，工具结果在 `prompts/tools.py`），凡需动态注入的内容都写成模板字符串里的 `{变量名}` 占位符，在调用处用 `.format(变量名=值)` 渲染后传入消息类；禁止用 f-string、`+`、`join` 拼接固定文案与变量来拼装 prompt（包括 system / user 文本与资料条目模板）。不含变量的静态提示词原样复用，不调用 `.format()`；模板中若出现 JSON 示例等字面量花括号，必须写成 `{{`、`}}`。
+- 博主对话编排在 `agents/graph.py`（ReAct）：`load_style`（按公众号读取或生成风格提示词）→ `prepare`（把本轮输入追加为 HumanMessage）→ `agent`（system 提示词注入博主风格，用 `llm.bind_tools` 绑定 `search_rag` / `search_articles` / `search_yuanbao` 三个工具，由模型决定调用工具或直接回答）⇄ `tools`（LangGraph `ToolNode` 执行 `tool_calls`，把 `ToolMessage` 回传给模型查看，模型据此继续检索或作答，单轮最多 `MAX_TOOL_ROUNDS` 轮）→ `finalize`（取最终回答并清理本轮工具中间消息）。三个工具在 `agents/tools.py` 用 `@tool` 注册，通过 `ToolRuntime` 读取 `ChatContext`（会话、模型、服务与 `ToolTrace`）及 `runtime.state["account"]`，工具结果文本模板在 `agents/prompts/tools.py`；工具异常转为错误说明文本返回给模型，不中断 ReAct 循环，同时把失败记录写入 `ToolTrace.errors`；工具调用轨迹与检索结果保存在 `ChatContext.trace`（不进入 checkpoint），由服务层组装响应。状态与上下文见 `agents/state.py`。
 - 会话与 thread_id：`conversations` 表存 `thread_id`（主键）、`user_id`、`account`、`title`。首轮对话不传 `thread_id`，服务新建会话并生成 `thread_id`，首轮结束后由对话命名助手 `ConversationNamer` 根据第一句输入生成简短标题（失败回退截断输入）落库并返回前端；续聊传 `thread_id` 与 `input`（`account` 可省略）复用同一 checkpoint 线程并校验会话归属，标题不再重复生成。
 - 外网搜索走 `core/web_search.py` 的 `YuanbaoSearchClient`（腾讯云元宝搜索 SearchPro，APIKEY 鉴权），密钥与地址只从 `Configuration` 读取；搜索结果重组为标题、链接、来源、时间与摘要。
 - 文章全文检索用 `ArticleService.search_relevant(session, account, query, limit)`：按关键词匹配该公众号文章的标题与正文并按相关度排序，无命中时回退最近文章。
@@ -86,7 +86,7 @@ scripts/  docs/
 
 `TokenResponse`：`{access_token, refresh_token, token_type="bearer", expires_in}`，`expires_in` 为 access token 秒数。
 
-`ChatResponse`：`{thread_id, title, account, answer, style_prompt, plan:{use_rag, rag_query, use_articles, article_query, use_web, web_query}, rag_hits, articles:[{title, time}], web_results:[{title, url, site, date, passage}], errors}`。
+`ChatResponse`：`{thread_id, title, account, answer, style_prompt, tool_calls:[{name, arguments, success}], rag_hits, articles:[{title, time}], web_results:[{title, url, site, date, passage}], errors}`，`tool_calls` 按模型触发顺序记录本轮调用过的工具，`errors` 收集工具失败信息。
 
 对话接口错误码：`account_required` 400（首轮缺公众号）、`account_mismatch` 400（续聊传入的公众号与当前会话不一致）、`conversation_not_found` 404（thread_id 不存在或不属于当前用户）、`checkpoint_unavailable` 503（PostgreSQL 短期记忆不可用）、`llm_error` 502。
 

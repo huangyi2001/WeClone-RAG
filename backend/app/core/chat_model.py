@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
 from openai import OpenAIError
 from pydantic import BaseModel, ValidationError
@@ -19,6 +20,7 @@ __all__ = [
     "STRUCTURED_OUTPUT_METHOD",
     "StructuredOutputError",
     "create_chat_model",
+    "invoke_message",
     "invoke_structured",
     "invoke_text",
 ]
@@ -58,6 +60,20 @@ async def invoke_text(model: BaseChatModel, messages: Sequence[BaseMessage]) -> 
     except OpenAIError as exc:
         raise _translate_openai_error(exc) from exc
     return _message_text(response)
+
+
+async def invoke_message(
+    model: Runnable[Any, Any],
+    messages: Sequence[BaseMessage],
+) -> AIMessage:
+    """调用绑定了工具的模型并返回完整 AIMessage（可能包含 tool_calls 或最终文本）。"""
+    try:
+        response = await model.ainvoke(messages)
+    except OpenAIError as exc:
+        raise _translate_openai_error(exc) from exc
+    if not isinstance(response, AIMessage):
+        raise LLMError(f"对话模型返回了非 AI 消息: {type(response).__name__}")
+    return response
 
 
 async def invoke_structured(

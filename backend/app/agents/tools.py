@@ -1,0 +1,110 @@
+"""ReAct 工具：把 RAG 检索、公众号文章全文检索与元宝搜索注册为模型可自主调用的工具。"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from typing import Any
+
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+from app.agents.prompts.tools import (
+    ARTICLES_ERROR_PROMPT,
+    RAG_ERROR_PROMPT,
+    WEB_ERROR_PROMPT,
+    format_articles,
+    format_rag_hits,
+    format_web_results,
+)
+from app.agents.state import ChatContext
+
+__all__ = ["CHAT_TOOLS", "search_articles", "search_rag", "search_yuanbao"]
+
+
+@tool
+async def search_rag(query: str, runtime: ToolRuntime[ChatContext]) -> str:
+    """检索公众号知识库（RAG）的零散片段，适合查具体观点、案例、金句与细节论据。query 为检索词或问句。"""
+    context = runtime.context
+    arguments: dict[str, Any] = {"query": query}
+    record = context.trace.start_call("search_rag", arguments)
+    try:
+        hits = await asyncio.to_thread(context.rag_service.search, query, top_k=context.rag_top_k)
+    except Exception as exc:
+        error = _format_error(exc)
+        context.trace.mark_failed(record)
+        context.trace.add_error("search_rag", error)
+        return RAG_ERROR_PROMPT.format(error=error)
+    records = [hit.to_dict() for hit in hits]
+    context.trace.rag_hits.extend(records)
+    return format_rag_hits(records)
+
+
+@tool
+async def search_articles(query: str, runtime: ToolRuntime[ChatContext]) -> str:
+    """检索当前公众号的历史文章全文，适合需要完整语境、长篇论证或原文引用的问题。query 用空格分隔关键词。"""
+    context = runtime.context
+    account = str(runtime.state.get("account") or "").strip()
+    arguments: dict[str, Any] = {"query": query}
+    record = context.trace.start_call("search_articles", arguments)
+    try:
+        rows = await context.article_service.search_relevant(
+            context.session,
+            account,
+            query,
+            limit=context.article_limit,
+        )
+    except Exception as exc:
+        error = _format_error(exc)
+        context.trace.mark_failed(record)
+        context.trace.add_error("search_articles", error)
+        return ARTICLES_ERROR_PROMPT.format(error=error)
+    articles = [
+        {"title": row.title, "time": _format_time(row.published_at)} for row in rows
+    ]
+    context.trace.articles.extend(articles)
+    return format_articles(
+        account=account,
+        query=query,
+        articles=[
+            {
+                "title": row.title,
+                "time": _format_time(row.published_at),
+                "content": row.content,
+            }
+            for row in rows
+        ],
+    )
+
+
+@tool
+async def search_yuanbao(query: str, runtime: ToolRuntime[ChatContext]) -> str:
+    """调用元宝联网搜索获取实时或外部公开信息，适合新闻、行情、最新数据等知识库未覆盖的事实。"""
+    context = runtime.context
+    arguments: dict[str, Any] = {"query": query}
+    record = context.trace.start_call("search_yuanbao", arguments)
+    try:
+        results = await context.web_search.search(query, count=context.web_count)
+    except Exception as exc:
+        error = _format_error(exc)
+        context.trace.mark_failed(record)
+        context.trace.add_error("search_yuanbao", error)
+        return WEB_ERROR_PROMPT.format(error=error)
+    records = [result.to_dict() for result in results]
+    context.trace.web_results.extend(records)
+    return format_web_results(query=query, results=records)
+
+
+CHAT_TOOLS = (search_rag, search_articles, search_yuanbao)
+
+
+def _format_time(value: datetime | None) -> str:
+    """把发布时间格式化成 YYYY-MM-DD HH:MM，空值返回空字符串。"""
+    if value is None:
+        return ""
+    return value.strftime("%Y-%m-%d %H:%M")
+
+
+def _format_error(exc: Exception) -> str:
+    """把工具执行异常格式化成简短的错误描述。"""
+    return f"{type(exc).__name__}: {exc}"

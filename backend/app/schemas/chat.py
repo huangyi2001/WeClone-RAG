@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 __all__ = [
     "ArticleRefRead",
-    "ChatPlanRead",
     "ChatRequest",
     "ChatResponse",
     "RagHitRead",
+    "ToolCallRead",
     "WebResultRead",
 ]
 
@@ -32,15 +34,12 @@ class ChatRequest(BaseModel):
     )
 
 
-class ChatPlanRead(BaseModel):
-    """规划助手给出的检索决策。"""
+class ToolCallRead(BaseModel):
+    """一次工具调用记录：工具名、入参与是否成功。"""
 
-    use_rag: bool
-    rag_query: str
-    use_articles: bool
-    article_query: str
-    use_web: bool
-    web_query: str
+    name: str
+    arguments: dict[str, Any]
+    success: bool
 
 
 class RagHitRead(BaseModel):
@@ -74,14 +73,14 @@ class WebResultRead(BaseModel):
 
 
 class ChatResponse(BaseModel):
-    """对话响应：会话信息、回答、风格提示词、检索计划、参考资料与降级错误。"""
+    """对话响应：会话信息、回答、风格提示词、工具调用轨迹、参考资料与错误。"""
 
     thread_id: str
     title: str
     account: str
     answer: str
     style_prompt: str
-    plan: ChatPlanRead
+    tool_calls: list[ToolCallRead]
     rag_hits: list[RagHitRead]
     articles: list[ArticleRefRead]
     web_results: list[WebResultRead]

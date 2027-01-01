@@ -1,4 +1,4 @@
-"""对话服务：把用户输入与所选公众号交给带 checkpoint 的 LangGraph 图，返回回答与检索轨迹。"""
+"""对话服务：把用户输入与所选公众号交给带 checkpoint 的 ReAct 图，返回回答与工具轨迹。"""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.chat_assistant import ChatPlan, ConversationNamer, QueryPlanner, StyleImitator
+from app.agents.chat_assistant import ConversationNamer
 from app.agents.graph import build_chat_graph
-from app.agents.state import ChatContext
+from app.agents.state import ChatContext, ToolTrace
 from app.config import Configuration, get_configuration
 from app.core.chat_model import LLMError, create_chat_model
 from app.core.checkpoint import CheckpointerError, get_postgres_checkpointer
@@ -31,14 +31,14 @@ DEFAULT_ARTICLE_LIMIT = 3
 
 @dataclass(frozen=True, slots=True)
 class ChatResult:
-    """一次博主对话的结果：会话信息、回答、加载的风格提示词、检索计划与参考资料。"""
+    """一次博主对话的结果：会话信息、回答、风格提示词、工具调用轨迹与参考资料。"""
 
     thread_id: str
     title: str
     account: str
     answer: str
     style_prompt: str
-    plan: ChatPlan
+    tool_calls: list[dict[str, Any]]
     rag_hits: list[dict[str, Any]]
     articles: list[dict[str, Any]]
     web_results: list[dict[str, Any]]
@@ -46,7 +46,7 @@ class ChatResult:
 
 
 class ChatService:
-    """博主对话编排入口：管理会话与 thread_id，并调用带 checkpoint 的 LangGraph 图。"""
+    """博主对话编排入口：管理会话与 thread_id，并调用带 checkpoint 的 ReAct 图。"""
 
     def __init__(
         self,
@@ -58,15 +58,13 @@ class ChatService:
         article_service: ArticleService | None = None,
         rag_service: RagService | None = None,
         web_search: WebSearcher | None = None,
-        planner: QueryPlanner | None = None,
-        imitator: StyleImitator | None = None,
         namer: ConversationNamer | None = None,
         graph: Any | None = None,
         rag_top_k: int = DEFAULT_RAG_TOP_K,
         article_limit: int = DEFAULT_ARTICLE_LIMIT,
         web_count: int | None = None,
     ) -> None:
-        """读取配置并装配默认服务，对话模型、助手与图延迟创建便于测试注入。"""
+        """读取配置并装配默认服务，对话模型、命名助手与图延迟创建便于测试注入。"""
         self.settings = settings or get_configuration()
         self._llm = llm
         self._checkpointer = checkpointer
@@ -74,8 +72,6 @@ class ChatService:
         self.article_service = article_service or ArticleService(settings=self.settings)
         self.rag_service = rag_service or RagService(settings=self.settings)
         self.web_search = web_search or YuanbaoSearchClient(self.settings)
-        self._planner = planner
-        self._imitator = imitator
         self._namer = namer
         self._graph = graph
         self._compiled_graph: Any | None = None
@@ -90,20 +86,6 @@ class ChatService:
         if self._llm is None:
             self._llm = create_chat_model(self.settings)
         return self._llm
-
-    @property
-    def planner(self) -> QueryPlanner:
-        """返回规划助手，未注入时绑定当前聊天模型创建。"""
-        if self._planner is None:
-            self._planner = QueryPlanner(self.llm)
-        return self._planner
-
-    @property
-    def imitator(self) -> StyleImitator:
-        """返回语气模仿助手，未注入时绑定当前聊天模型创建。"""
-        if self._imitator is None:
-            self._imitator = StyleImitator(self.llm)
-        return self._imitator
 
     @property
     def namer(self) -> ConversationNamer:
@@ -134,14 +116,15 @@ class ChatService:
             conversation, is_new = self._create_conversation(session, user_id, name)
             name = conversation.account
 
+        trace = ToolTrace()
         context = ChatContext(
             session=session,
+            llm=self.llm,
             style_service=self.style_service,
             article_service=self.article_service,
             rag_service=self.rag_service,
             web_search=self.web_search,
-            planner=self.planner,
-            imitator=self.imitator,
+            trace=trace,
             rag_top_k=self.rag_top_k,
             article_limit=self.article_limit,
             web_count=self.web_count,
@@ -166,11 +149,11 @@ class ChatService:
             account=name,
             answer=str(state.get("answer", "")),
             style_prompt=str(state.get("style_prompt", "")),
-            plan=ChatPlan.from_dict(state.get("plan", {})),
-            rag_hits=list(state.get("rag_hits", [])),
-            articles=list(state.get("articles", [])),
-            web_results=list(state.get("web_results", [])),
-            errors=_collect_errors(state),
+            tool_calls=trace.call_dicts(),
+            rag_hits=trace.rag_hits,
+            articles=trace.articles,
+            web_results=trace.web_results,
+            errors=trace.errors,
         )
 
     def _create_conversation(
@@ -229,13 +212,3 @@ class ChatService:
             return self._checkpointer
         manager = get_postgres_checkpointer(self.settings)
         return await manager.get()
-
-
-def _collect_errors(state: dict[str, Any]) -> list[str]:
-    """汇总三路检索节点记录的错误信息。"""
-    errors: list[str] = []
-    for key in ("rag_error", "article_error", "web_error"):
-        message = str(state.get(key) or "").strip()
-        if message:
-            errors.append(f"{key.removesuffix('_error')}: {message}")
-    return errors

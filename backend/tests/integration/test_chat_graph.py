@@ -1,11 +1,9 @@
-"""博主对话 LangGraph 编排、元宝搜索客户端与对话接口测试（SQLite 内存库 + 替身模型）。"""
+"""博主对话 ReAct 图、工具调用与对话接口测试（SQLite 内存库 + 替身模型）。"""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import threading
-import time
 import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
@@ -14,21 +12,22 @@ from typing import Any
 
 import httpx
 import pytest
-from langchain_core.exceptions import OutputParserException
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from app.agents.chat_assistant import (
-    ChatPlan,
-    ConversationNamer,
-    QueryPlanner,
-    fallback_plan,
-    normalize_title,
-)
-from app.agents.graph import build_chat_graph
+from app.agents.chat_assistant import ConversationNamer, normalize_title
+from app.agents.graph import MAX_TOOL_ROUNDS, build_chat_graph
+from app.agents.tools import CHAT_TOOLS
 from app.config import Configuration
 from app.core.chat_model import LLMError
 from app.core.checkpoint import CheckpointerError, PostgresCheckpointer, to_psycopg_dsn
@@ -44,70 +43,49 @@ from app.services.style_service import StyleService
 
 
 class FakeLLM:
-    """记录消息并按队列返回文本或结构化结果的 LangChain 聊天模型替身。"""
+    """记录消息与工具绑定、按队列返回 AIMessage 的 LangChain 聊天模型替身。"""
 
     def __init__(self, responses: list[Any]) -> None:
-        """设置预设回复队列与调用记录。"""
+        """设置预设回复队列、调用记录与绑定过的工具名称列表。"""
         self.responses = list(responses)
         self.calls: list[list[BaseMessage]] = []
+        self.bound_tools: list[list[str]] = []
 
     async def ainvoke(self, messages: Sequence[BaseMessage], **kwargs: object) -> AIMessage:
-        """记录 LangChain 消息并弹出下一条预设回复，包装为 AIMessage 返回。"""
+        """记录 LangChain 消息并弹出下一条预设回复，字符串包装为 AIMessage 返回。"""
         self.calls.append(list(messages))
         if not self.responses:
             raise AssertionError("FakeLLM 预设回复已用完")
         value = self.responses.pop(0)
         if isinstance(value, Exception):
             raise value
+        if isinstance(value, AIMessage):
+            return value
         return AIMessage(content=str(value))
 
-    def with_structured_output(self, schema: type[Any], **kwargs: object) -> Any:
-        """返回模拟 with_structured_output 的结构化调用对象。"""
-        llm = self
-
-        class _Structured:
-            """按 schema 校验预设回复或抛出预设异常。"""
-
-            async def ainvoke(
-                self,
-                messages: Sequence[BaseMessage],
-                **call_kwargs: object,
-            ) -> Any:
-                """记录消息并弹出下一条回复，按目标 schema 校验后返回。"""
-                llm.calls.append(list(messages))
-                if not llm.responses:
-                    raise AssertionError("FakeLLM 预设回复已用完")
-                value = llm.responses.pop(0)
-                if isinstance(value, Exception):
-                    raise value
-                if isinstance(value, schema):
-                    return value
-                return schema.model_validate(value)
-
-        return _Structured()
+    def bind_tools(self, tools: Sequence[Any], **kwargs: object) -> "FakeLLM":
+        """记录绑定给模型的工具名称并返回自身，保持预设回复顺序。"""
+        self.bound_tools.append([getattr(item, "name", str(item)) for item in tools])
+        return self
 
 
 class FakeRagService:
-    """记录检索参数并返回预设命中的 RAG 服务替身，可用同步栅栏验证并行。"""
+    """记录检索参数并返回预设命中的 RAG 服务替身。"""
 
     def __init__(
         self,
         hits: list[RagHit] | None = None,
         *,
-        probe: "_ParallelProbe | None" = None,
         error: Exception | None = None,
     ) -> None:
-        """保存预设命中、并行探针与待抛出的异常。"""
+        """保存预设命中与待抛出的异常。"""
         self.hits = hits or []
         self.calls: list[tuple[str, int]] = []
-        self.probe = probe
         self.error = error
 
     def search(self, query: str, *, top_k: int = 5, where: str | None = None) -> list[RagHit]:
-        """在线程中执行检索，先通过并行栅栏再返回命中。"""
+        """记录检索词与 top_k，返回预设命中或抛出预设异常。"""
         self.calls.append((query, top_k))
-        if self.probe is not None:
-            self.probe.arrive("rag")
         if self.error is not None:
             raise self.error
         return self.hits
@@ -120,39 +98,33 @@ class FakeWebSearch:
         self,
         results: list[WebSearchResult] | None = None,
         *,
-        probe: "_ParallelProbe | None" = None,
         error: Exception | None = None,
     ) -> None:
-        """保存预设结果、并行探针与待抛出的异常。"""
+        """保存预设结果与待抛出的异常。"""
         self.results = results or []
         self.calls: list[tuple[str, int | None]] = []
-        self.probe = probe
         self.error = error
 
     async def search(self, query: str, *, count: int | None = None) -> list[WebSearchResult]:
-        """异步记录搜索词，通过并行栅栏后返回结果。"""
+        """异步记录搜索词与条数，返回预设结果或抛出预设异常。"""
         self.calls.append((query, count))
-        if self.probe is not None:
-            await asyncio.to_thread(self.probe.arrive, "web")
         if self.error is not None:
             raise self.error
         return self.results
 
 
 class FakeArticleService:
-    """返回预设文章记录的 ArticleService 替身，用于隔离数据库并验证并行。"""
+    """返回预设文章记录的 ArticleService 替身，用于隔离数据库。"""
 
     def __init__(
         self,
         rows: list[Any] | None = None,
         *,
-        probe: "_ParallelProbe | None" = None,
         error: Exception | None = None,
     ) -> None:
-        """保存预设文章、并行探针与待抛出的异常。"""
+        """保存预设文章与待抛出的异常。"""
         self.rows = rows or []
         self.calls: list[tuple[str, str, int]] = []
-        self.probe = probe
         self.error = error
 
     async def search_relevant(
@@ -163,30 +135,24 @@ class FakeArticleService:
         *,
         limit: int = 3,
     ) -> list[Any]:
-        """记录参数并通过线程栅栏后返回文章列表。"""
+        """记录参数并返回文章列表或抛出预设异常。"""
         self.calls.append((account, query, limit))
-        if self.probe is not None:
-            await asyncio.to_thread(self.probe.arrive, "articles")
         if self.error is not None:
             raise self.error
         return self.rows
 
 
-class _ParallelProbe:
-    """三路检索共用的线程栅栏，三者都到达才放行，否则超时失败。"""
-
-    def __init__(self, parties: int = 3, timeout: float = 2.0) -> None:
-        """创建栅栏并记录到达顺序。"""
-        self.barrier = threading.Barrier(parties)
-        self.timeout = timeout
-        self.arrived: list[str] = []
-        self._lock = threading.Lock()
-
-    def arrive(self, name: str) -> None:
-        """记录节点到达并等待其余节点，验证三个节点确实并行。"""
-        with self._lock:
-            self.arrived.append(name)
-        self.barrier.wait(timeout=self.timeout)
+def _tool_calls(*calls: tuple[str, str], prefix: str = "call") -> AIMessage:
+    """构造一条包含多个 tool_calls 的 AIMessage，每个工具调用只带 query 参数。"""
+    tool_calls = [
+        {
+            "name": name,
+            "args": {"query": query},
+            "id": f"{prefix}_{index}",
+        }
+        for index, (name, query) in enumerate(calls, start=1)
+    ]
+    return AIMessage(content="", tool_calls=tool_calls)
 
 
 async def _create_factory() -> tuple[Any, async_sessionmaker[AsyncSession]]:
@@ -207,25 +173,6 @@ def _seed_style(account: str = "金渐成") -> BloggerStyle:
         article_count=20,
         model="hy4-flash",
     )
-
-
-PLAN_ALL = {
-    "use_rag": True,
-    "rag_query": "黄金 长期 观点",
-    "use_articles": True,
-    "article_query": "黄金 逻辑",
-    "use_web": True,
-    "web_query": "今日金价 走势",
-}
-
-PLAN_NONE = {
-    "use_rag": False,
-    "rag_query": "",
-    "use_articles": False,
-    "article_query": "",
-    "use_web": False,
-    "web_query": "",
-}
 
 
 def _sample_rag_hits() -> list[RagHit]:
@@ -255,7 +202,7 @@ def _sample_rag_hits() -> list[RagHit]:
 
 
 def _sample_web_results() -> list[WebSearchResult]:
-    """构造两条外网搜索结果。"""
+    """构造一条外网搜索结果。"""
     return [
         WebSearchResult(
             title="今日金价小幅回落",
@@ -311,93 +258,8 @@ def _make_service(
     )
 
 
-async def _parallel_flow() -> None:
-    """校验三路检索并行执行、资料传给模仿助手并且回答与轨迹正确返回。"""
-    engine, factory = await _create_factory()
-    try:
-        async with factory() as session:
-            session.add(_seed_style())
-            await session.commit()
-
-        probe = _ParallelProbe(parties=3, timeout=3.0)
-        rag = FakeRagService(_sample_rag_hits(), probe=probe)
-        articles = FakeArticleService(_sample_article_rows(), probe=probe)
-        web = FakeWebSearch(_sample_web_results(), probe=probe)
-        llm = FakeLLM([PLAN_ALL, "黄金长期看多，但别追高，分批来。", "黄金现在能买吗"])
-        settings = Configuration(llm_model="hy4-flash")
-        style_service = StyleService(settings=settings, llm=FakeLLM([]))
-        service = _make_service(
-            llm,
-            style_service=style_service,
-            article_service=articles,
-            rag_service=rag,
-            web_search=web,
-        )
-        user_id = uuid.uuid4()
-        async with factory() as session:
-            started = time.perf_counter()
-            result = await service.answer(
-                session,
-                user_id=user_id,
-                account="金渐成",
-                input="现在还能买黄金吗？",
-            )
-            elapsed = time.perf_counter() - started
-
-        print("并行到达顺序:", probe.arrived, f"耗时 {elapsed:.3f}s")
-        assert sorted(probe.arrived) == ["articles", "rag", "web"]
-        assert result.answer == "黄金长期看多，但别追高，分批来。"
-        assert len(result.thread_id) == 32
-        assert result.title == "黄金现在能买吗"
-        assert result.style_prompt.startswith("你是金渐成")
-        assert result.plan == ChatPlan(
-            use_rag=True,
-            rag_query="黄金 长期 观点",
-            use_articles=True,
-            article_query="黄金 逻辑",
-            use_web=True,
-            web_query="今日金价 走势",
-        )
-        assert len(result.rag_hits) == 2 and result.rag_hits[0]["id"] == "a.md#1"
-        assert [item["title"] for item in result.articles] == ["黄金的逻辑", "如何配置"]
-        assert result.web_results[0]["url"] == "https://example.com/gold"
-        assert result.errors == []
-
-        assert rag.calls == [("黄金 长期 观点", 4)]
-        assert articles.calls == [("金渐成", "黄金 逻辑", 2)]
-        assert web.calls == [("今日金价 走势", 3)]
-
-        assert len(llm.calls) == 3
-        planner_messages, imitator_messages, title_messages = llm.calls
-        assert [type(item) for item in planner_messages] == [SystemMessage, HumanMessage]
-        assert "前置规划器" in planner_messages[0].content
-        assert "现在还能买黄金吗？" in planner_messages[1].content
-        assert [type(item) for item in imitator_messages] == [SystemMessage, HumanMessage]
-        system_text = imitator_messages[0].content
-        user_text = imitator_messages[-1].content
-        print("模仿助手用户消息长度:", len(user_text))
-        assert "你是金渐成" in system_text
-        assert "现在还能买黄金吗？" in user_text
-        assert "黄金的长期逻辑是货币贬值与避险需求。" in user_text
-        assert "黄金的长期逻辑是货币贬值与避险需求，短期波动不改长期趋势。" in user_text
-        assert "国际金价昨日冲高后回落" in user_text
-        assert "### RAG 知识片段" in user_text
-        assert "### 公众号历史文章全文" in user_text
-        assert "### 外网搜索结果" in user_text
-        assert [type(item) for item in title_messages] == [SystemMessage, HumanMessage]
-        assert "对话标题生成助手" in title_messages[0].content
-        assert "现在还能买黄金吗？" in title_messages[1].content
-    finally:
-        await engine.dispose()
-
-
-def test_chat_graph_runs_three_branches_in_parallel() -> None:
-    """校验三路检索并行、资料注入模仿助手且回答正确。"""
-    asyncio.run(_parallel_flow())
-
-
-async def _skip_flow() -> None:
-    """校验规划结果三项都为 false 时不调用检索服务，模仿助手收到无资料说明。"""
+async def _react_flow() -> None:
+    """校验 ReAct 循环：模型决定调用三个工具，工具结果回传模型查看后再作答并清理中间消息。"""
     engine, factory = await _create_factory()
     try:
         async with factory() as session:
@@ -407,7 +269,112 @@ async def _skip_flow() -> None:
         rag = FakeRagService(_sample_rag_hits())
         articles = FakeArticleService(_sample_article_rows())
         web = FakeWebSearch(_sample_web_results())
-        llm = FakeLLM([PLAN_NONE, "谢邀，今天不聊行情，喝茶。", "日常寒暄"])
+        llm = FakeLLM(
+            [
+                _tool_calls(
+                    ("search_rag", "黄金 长期 观点"),
+                    ("search_articles", "黄金 逻辑"),
+                    ("search_yuanbao", "今日金价 走势"),
+                ),
+                "黄金长期看多，但别追高，分批来。",
+                "黄金现在能买吗",
+            ]
+        )
+        saver = InMemorySaver()
+        service = _make_service(
+            llm,
+            style_service=StyleService(settings=Configuration(), llm=FakeLLM([])),
+            article_service=articles,
+            rag_service=rag,
+            web_search=web,
+            checkpointer=saver,
+        )
+        async with factory() as session:
+            result = await service.answer(
+                session,
+                user_id=uuid.uuid4(),
+                account="金渐成",
+                input="现在还能买黄金吗？",
+            )
+
+        assert result.answer == "黄金长期看多，但别追高，分批来。"
+        assert len(result.thread_id) == 32
+        assert result.title == "黄金现在能买吗"
+        assert result.style_prompt.startswith("你是金渐成")
+        assert [call["name"] for call in result.tool_calls] == [
+            "search_rag",
+            "search_articles",
+            "search_yuanbao",
+        ]
+        assert all(call["success"] for call in result.tool_calls)
+        assert result.tool_calls[0]["arguments"] == {"query": "黄金 长期 观点"}
+        assert len(result.rag_hits) == 2 and result.rag_hits[0]["id"] == "a.md#1"
+        assert [item["title"] for item in result.articles] == ["黄金的逻辑", "如何配置"]
+        assert result.web_results[0]["url"] == "https://example.com/gold"
+        assert result.errors == []
+
+        assert rag.calls == [("黄金 长期 观点", 4)]
+        assert articles.calls == [("金渐成", "黄金 逻辑", 2)]
+        assert web.calls == [("今日金价 走势", 3)]
+        assert llm.bound_tools[0] == ["search_rag", "search_articles", "search_yuanbao"]
+
+        assert len(llm.calls) == 3
+        first_agent, second_agent, title_messages = llm.calls
+        assert [type(item) for item in first_agent] == [SystemMessage, HumanMessage]
+        assert "博主语气模仿助手" in first_agent[0].content
+        assert "你是金渐成" in first_agent[0].content
+        assert first_agent[1].content == "现在还能买黄金吗？"
+        assert [type(item) for item in second_agent] == [
+            SystemMessage,
+            HumanMessage,
+            AIMessage,
+            ToolMessage,
+            ToolMessage,
+            ToolMessage,
+        ]
+        assert isinstance(second_agent[2], AIMessage) and second_agent[2].tool_calls
+        tool_texts = [item.content for item in second_agent if isinstance(item, ToolMessage)]
+        joined_tools = "\n".join(tool_texts)
+        print("工具结果长度:", [len(text) for text in tool_texts])
+        assert "黄金的长期逻辑是货币贬值与避险需求。" in joined_tools
+        assert "黄金的长期逻辑是货币贬值与避险需求，短期波动不改长期趋势。" in joined_tools
+        assert "国际金价昨日冲高后回落" in joined_tools
+        assert "你是金渐成" in second_agent[0].content
+        assert [type(item) for item in title_messages] == [SystemMessage, HumanMessage]
+        assert "对话标题生成助手" in title_messages[0].content
+        assert "现在还能买黄金吗？" in title_messages[1].content
+
+        graph = build_chat_graph(saver)
+        snapshot = await graph.aget_state({"configurable": {"thread_id": result.thread_id}})
+        contents = [message.content for message in snapshot.values["messages"]]
+        print("checkpoint 清理后消息:", contents)
+        assert contents == ["现在还能买黄金吗？", "黄金长期看多，但别追高，分批来。"]
+        assert all(
+            not isinstance(message, ToolMessage)
+            and not (isinstance(message, AIMessage) and message.tool_calls)
+            for message in snapshot.values["messages"]
+        )
+    finally:
+        await engine.dispose()
+
+
+def test_chat_graph_react_tool_loop() -> None:
+    """校验 ReAct 工具循环、工具结果回传模型、轨迹记录与 checkpoint 清理。"""
+    asyncio.run(_react_flow())
+
+
+async def _direct_flow() -> None:
+    """校验模型判断无需资料时直接作答，不调用任何工具服务。"""
+    engine, factory = await _create_factory()
+    try:
+        async with factory() as session:
+            session.add(_seed_style())
+            await session.commit()
+
+        rag = FakeRagService(_sample_rag_hits())
+        articles = FakeArticleService(_sample_article_rows())
+        web = FakeWebSearch(_sample_web_results())
+        llm = FakeLLM(["谢邀，今天不聊行情，喝茶。", "日常寒暄"])
         service = _make_service(
             llm,
             style_service=StyleService(settings=Configuration(), llm=FakeLLM([])),
@@ -423,23 +390,27 @@ async def _skip_flow() -> None:
                 input="在吗？",
             )
 
-        assert result.plan == ChatPlan()
+        assert result.answer == "谢邀，今天不聊行情，喝茶。"
+        assert result.tool_calls == []
         assert result.rag_hits == [] and result.articles == [] and result.web_results == []
         assert result.errors == []
         assert rag.calls == [] and articles.calls == [] and web.calls == []
-        assert "没有可用参考资料" in llm.calls[1][-1].content
-        assert "### RAG 知识片段" not in llm.calls[1][-1].content
+        assert llm.bound_tools == [["search_rag", "search_articles", "search_yuanbao"]]
+        agent_messages, title_messages = llm.calls
+        assert [type(item) for item in agent_messages] == [SystemMessage, HumanMessage]
+        assert "在吗？" in agent_messages[1].content
+        assert [type(item) for item in title_messages] == [SystemMessage, HumanMessage]
     finally:
         await engine.dispose()
 
 
-def test_chat_graph_skips_disabled_branches() -> None:
-    """校验不需要检索时三路服务都不被调用。"""
-    asyncio.run(_skip_flow())
+def test_chat_graph_direct_answer_without_tools() -> None:
+    """校验模型无需工具时直接回答，服务不被调用。"""
+    asyncio.run(_direct_flow())
 
 
 async def _degrade_flow() -> None:
-    """校验三路检索失败时分别记录错误并继续生成回答。"""
+    """校验工具失败时把错误文本回传模型并记录 errors，不中断 ReAct 循环。"""
     engine, factory = await _create_factory()
     try:
         async with factory() as session:
@@ -449,7 +420,17 @@ async def _degrade_flow() -> None:
         rag = FakeRagService(error=RuntimeError("向量库未入库"))
         articles = FakeArticleService(error=RuntimeError("数据库连接失败"))
         web = FakeWebSearch(error=YuanbaoSearchError("YUANBAO_SEARCH_API_KEY 未配置"))
-        llm = FakeLLM([PLAN_ALL, "没有资料我也能聊两句。", "黄金怎么样"])
+        llm = FakeLLM(
+            [
+                _tool_calls(
+                    ("search_rag", "黄金"),
+                    ("search_articles", "黄金"),
+                    ("search_yuanbao", "黄金"),
+                ),
+                "没有资料我也能聊两句。",
+                "黄金怎么样",
+            ]
+        )
         service = _make_service(
             llm,
             style_service=StyleService(settings=Configuration(), llm=FakeLLM([])),
@@ -465,48 +446,85 @@ async def _degrade_flow() -> None:
                 input="黄金怎么样？",
             )
 
-        print("降级错误:", result.errors)
+        print("工具错误:", result.errors)
         assert result.answer == "没有资料我也能聊两句。"
+        assert [call["success"] for call in result.tool_calls] == [False, False, False]
         assert len(result.errors) == 3
         assert any("向量库未入库" in item for item in result.errors)
         assert any("数据库连接失败" in item for item in result.errors)
         assert any("YUANBAO_SEARCH_API_KEY" in item for item in result.errors)
         assert result.rag_hits == [] and result.articles == [] and result.web_results == []
+        tool_texts = [item.content for item in llm.calls[1] if isinstance(item, ToolMessage)]
+        assert len(tool_texts) == 3
+        assert all("失败" in text for text in tool_texts)
+        assert len(llm.bound_tools) == 2
     finally:
         await engine.dispose()
 
 
-def test_chat_graph_degrades_on_branch_errors() -> None:
-    """校验检索分支异常不会中断回答并汇总错误。"""
+def test_chat_graph_tool_errors_degrade() -> None:
+    """校验工具执行失败时返回错误说明给模型并汇总错误。"""
     asyncio.run(_degrade_flow())
 
 
-async def _planner_structured_flow() -> None:
-    """校验规划助手结构化输出：布尔归一、空检索词回退与解析失败兜底。"""
-    fake = FakeLLM(
-        [
-            {"use_rag": "是", "rag_query": "", "use_web": 1, "web_query": "最新金价"},
-            OutputParserException("模型没有返回合法 JSON"),
+async def _max_rounds_flow() -> None:
+    """校验模型连续要求调用工具时，达到轮次上限后不再绑定工具并直接作答。"""
+    engine, factory = await _create_factory()
+    try:
+        async with factory() as session:
+            session.add(_seed_style())
+            await session.commit()
+
+        responses: list[Any] = [
+            _tool_calls(("search_rag", f"黄金 {index}"), prefix=f"round{index}")
+            for index in range(MAX_TOOL_ROUNDS)
         ]
-    )
-    planner = QueryPlanner(fake)
-    plan = await planner.plan("黄金还能买吗", "金渐成")
-    print("结构化规划结果:", plan)
-    assert plan.use_rag and plan.rag_query == "黄金还能买吗"
-    assert plan.use_web and plan.web_query == "最新金价"
-    assert not plan.use_articles
-    assert [type(item) for item in fake.calls[0]] == [SystemMessage, HumanMessage]
+        responses.append("最终基于已有资料回答。")
+        responses.append("黄金问题")
+        llm = FakeLLM(responses)
+        rag = FakeRagService(_sample_rag_hits())
+        service = _make_service(
+            llm,
+            style_service=StyleService(settings=Configuration(), llm=FakeLLM([])),
+            article_service=FakeArticleService(),
+            rag_service=rag,
+            web_search=FakeWebSearch(),
+        )
+        async with factory() as session:
+            result = await service.answer(
+                session,
+                user_id=uuid.uuid4(),
+                account="金渐成",
+                input="黄金怎么看？",
+            )
 
-    broken = await planner.plan("美股怎么看", "金渐成")
-    assert broken == fallback_plan("美股怎么看") == ChatPlan(
-        use_rag=True,
-        rag_query="美股怎么看",
-    )
+        assert result.answer == "最终基于已有资料回答。"
+        assert len(result.tool_calls) == MAX_TOOL_ROUNDS
+        assert len(llm.bound_tools) == MAX_TOOL_ROUNDS
+        assert len(llm.calls) == MAX_TOOL_ROUNDS + 2
+        assert rag.calls == [(f"黄金 {index}", 4) for index in range(MAX_TOOL_ROUNDS)]
+        last_agent_messages = llm.calls[MAX_TOOL_ROUNDS]
+        assert "最终基于已有资料回答。" not in last_agent_messages[-1].content
+    finally:
+        await engine.dispose()
 
 
-def test_planner_structured_output_and_fallback() -> None:
-    """校验规划助手结构化输出、字段归一化与解析失败回退 RAG。"""
-    asyncio.run(_planner_structured_flow())
+def test_chat_graph_max_tool_rounds() -> None:
+    """校验达到工具调用轮次上限后模型被强制直接回答。"""
+    asyncio.run(_max_rounds_flow())
+
+
+def test_tools_schema_exposes_only_query() -> None:
+    """校验三个工具已注册且暴露给模型的参数只有 query。"""
+    schemas = [convert_to_openai_tool(item) for item in CHAT_TOOLS]
+    names = [schema["function"]["name"] for schema in schemas]
+    print("工具名称:", names)
+    assert names == ["search_rag", "search_articles", "search_yuanbao"]
+    for schema in schemas:
+        parameters = schema["function"]["parameters"]
+        assert list(parameters["properties"]) == ["query"]
+        assert parameters["required"] == ["query"]
+        assert schema["function"]["description"]
 
 
 async def _article_search_flow() -> None:
@@ -570,7 +588,7 @@ async def _yuanbao_flow() -> None:
     seen: list[httpx.Request] = []
 
     def ok_handler(request: httpx.Request) -> httpx.Response:
-        """记录请求并返回两条 Pages 字符串结果。"""
+        """记录请求并返回三条 Pages 字符串结果。"""
         seen.append(request)
         pages = [
             json.dumps(
@@ -608,7 +626,9 @@ async def _yuanbao_flow() -> None:
     def auth_handler(request: httpx.Request) -> httpx.Response:
         """返回 401 鉴权错误。"""
         calls.append(1)
-        return httpx.Response(401, json={"Error": {"Code": "UnauthorizedOperation", "Message": "未授权"}})
+        return httpx.Response(
+            401, json={"Error": {"Code": "UnauthorizedOperation", "Message": "未授权"}}
+        )
 
     bad = YuanbaoSearchClient(settings, transport=httpx.MockTransport(auth_handler))
     with pytest.raises(YuanbaoSearchError) as err:
@@ -627,7 +647,7 @@ def test_yuanbao_search_client() -> None:
 
 
 async def _api_flow() -> None:
-    """校验对话接口鉴权、返回结构以及通过依赖注入使用替身服务。"""
+    """校验对话接口鉴权、响应结构、工具轨迹与续聊。"""
     engine, factory = await _create_factory()
     try:
         async with factory() as session:
@@ -641,10 +661,13 @@ async def _api_flow() -> None:
 
         llm = FakeLLM(
             [
-                PLAN_ALL,
+                _tool_calls(
+                    ("search_rag", "黄金 长期 观点"),
+                    ("search_articles", "黄金 逻辑"),
+                    ("search_yuanbao", "今日金价 走势"),
+                ),
                 "黄金长期看多，但别追高，分批来。",
                 "黄金现在能买吗",
-                PLAN_NONE,
                 "白银同样分批配置。",
             ]
         )
@@ -696,12 +719,19 @@ async def _api_flow() -> None:
                 assert len(thread_id) == 32 and body["title"] == "黄金现在能买吗"
                 assert body["account"] == "金渐成"
                 assert body["answer"] == "黄金长期看多，但别追高，分批来。"
-                assert body["plan"]["use_rag"] and body["plan"]["use_web"]
+                assert [item["name"] for item in body["tool_calls"]] == [
+                    "search_rag",
+                    "search_articles",
+                    "search_yuanbao",
+                ]
+                assert all(item["success"] for item in body["tool_calls"])
+                assert body["tool_calls"][0]["arguments"] == {"query": "黄金 长期 观点"}
                 assert len(body["rag_hits"]) == 2
                 assert [item["title"] for item in body["articles"]] == ["黄金的逻辑", "如何配置"]
                 assert "content" not in body["articles"][0]
                 assert body["web_results"][0]["site"] == "财经网"
                 assert body["errors"] == []
+                assert "plan" not in body
 
                 resp = await client.post(
                     "/api/v1/chat",
@@ -715,6 +745,19 @@ async def _api_flow() -> None:
                 assert follow["title"] == "黄金现在能买吗"
                 assert follow["account"] == "金渐成"
                 assert follow["answer"] == "白银同样分批配置。"
+                assert follow["tool_calls"] == []
+
+                assert len(llm.calls) == 4
+                second_turn_agent = llm.calls[3]
+                assert [type(item) for item in second_turn_agent] == [
+                    SystemMessage,
+                    HumanMessage,
+                    AIMessage,
+                    HumanMessage,
+                ]
+                assert second_turn_agent[1].content == "现在还能买黄金吗？"
+                assert second_turn_agent[2].content == "黄金长期看多，但别追高，分批来。"
+                assert second_turn_agent[3].content == "那白银呢？"
 
                 resp = await client.post(
                     "/api/v1/chat",
@@ -750,15 +793,7 @@ async def _memory_flow() -> None:
             await session.commit()
 
         saver = InMemorySaver()
-        llm = FakeLLM(
-            [
-                PLAN_NONE,
-                "第一轮回答",
-                "黄金还能买吗",
-                PLAN_NONE,
-                "白银也分批。",
-            ]
-        )
+        llm = FakeLLM(["第一轮回答", "黄金还能买吗", "白银也分批。"])
         service = _make_service(
             llm,
             style_service=StyleService(settings=Configuration(), llm=FakeLLM([])),
@@ -812,18 +847,20 @@ async def _memory_flow() -> None:
         assert second.account == "金渐成"
         assert second.answer == "白银也分批。"
 
-        assert len(llm.calls) == 5
-        second_planner, second_imitator = llm.calls[3], llm.calls[4]
-        print("第二轮规划消息类型:", [type(item).__name__ for item in second_planner])
-        expected_types = [SystemMessage, HumanMessage, AIMessage, HumanMessage]
-        assert [type(item) for item in second_planner] == expected_types
-        assert second_planner[1].content == "现在还能买黄金吗？"
-        assert second_planner[2].content == "第一轮回答"
-        assert "那白银呢？" in second_planner[3].content
-        assert [type(item) for item in second_imitator] == expected_types
-        assert second_imitator[1].content == "现在还能买黄金吗？"
-        assert second_imitator[2].content == "第一轮回答"
-        assert "那白银呢？" in second_imitator[-1].content
+        assert len(llm.calls) == 3
+        first_agent, title_messages, second_agent = llm.calls
+        assert [type(item) for item in first_agent] == [SystemMessage, HumanMessage]
+        assert [type(item) for item in title_messages] == [SystemMessage, HumanMessage]
+        print("第二轮消息类型:", [type(item).__name__ for item in second_agent])
+        assert [type(item) for item in second_agent] == [
+            SystemMessage,
+            HumanMessage,
+            AIMessage,
+            HumanMessage,
+        ]
+        assert second_agent[1].content == "现在还能买黄金吗？"
+        assert second_agent[2].content == "第一轮回答"
+        assert "那白银呢？" in second_agent[3].content
 
         graph = build_chat_graph(saver)
         snapshot = await graph.aget_state({"configurable": {"thread_id": first.thread_id}})
