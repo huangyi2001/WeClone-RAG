@@ -1,4 +1,4 @@
-"""公众号博主对话风格提示词：生成助手与评分助手使用的提示词模板。"""
+"""公众号博主对话风格提示词模板：生成助手与评分助手使用的提示词。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,9 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 __all__ = [
     "MAX_ARTICLE_CHARS",
     "STYLE_GENERATOR_SYSTEM_PROMPT",
+    "STYLE_GENERATOR_USER_PROMPT",
     "STYLE_SCORER_SYSTEM_PROMPT",
+    "STYLE_SCORER_USER_PROMPT",
     "StyleSourceArticle",
     "build_generator_messages",
     "build_scorer_messages",
@@ -34,6 +36,16 @@ STYLE_GENERATOR_SYSTEM_PROMPT = """你是一名擅长提炼公众号博主行文
 - 不要输出分析过程、标题解释或 Markdown 代码围栏；
 - 内容详细、具体、可执行，篇幅约 600-1200 字。"""
 
+STYLE_GENERATOR_USER_PROMPT = """公众号名称：{account}
+以下是该公众号最近的 {article_count} 篇文章，请据此生成对话风格提示词：
+
+{articles}"""
+
+STYLE_ARTICLE_TEMPLATE = """## 文章 {index}：{title}{published}
+{content}"""
+
+STYLE_PUBLISHED_TEMPLATE = "（{time}）"
+
 STYLE_SCORER_SYSTEM_PROMPT = """你是一名严格的提示词质量评审专家。
 用户会给出公众号名称和一份「博主对话风格提示词」，请按以下维度打分（满分 100 分）：
 1. 风格还原度（30 分）：是否准确抓住该博主的语气、用词、情绪与论证习惯。
@@ -44,6 +56,11 @@ STYLE_SCORER_SYSTEM_PROMPT = """你是一名严格的提示词质量评审专家
 
 只输出一个 JSON 对象，不要输出 Markdown 代码围栏或额外说明：
 {"score": 88, "reason": "一句话说明打分理由"}"""
+
+STYLE_SCORER_USER_PROMPT = """公众号名称：{account}
+待评分的博主对话风格提示词如下：
+
+{prompt}"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,17 +86,21 @@ def build_generator_messages(
     max_chars_per_article: int = MAX_ARTICLE_CHARS,
 ) -> list[BaseMessage]:
     """组装生成助手的消息：SystemMessage 提示词 + HumanMessage 公众号名称与最近文章。"""
-    blocks: list[str] = []
-    for index, article in enumerate(articles, start=1):
-        published = f"（{article.time}）" if article.time else ""
-        blocks.append(
-            f"## 文章 {index}：{article.title}{published}\n"
-            f"{_truncate(article.content, max_chars_per_article)}"
+    blocks = [
+        STYLE_ARTICLE_TEMPLATE.format(
+            index=index,
+            title=article.title,
+            published=STYLE_PUBLISHED_TEMPLATE.format(time=article.time)
+            if article.time
+            else "",
+            content=_truncate(article.content, max_chars_per_article),
         )
-    user_content = (
-        f"公众号名称：{account}\n"
-        f"以下是该公众号最近的 {len(articles)} 篇文章，请据此生成对话风格提示词：\n\n"
-        + "\n\n".join(blocks)
+        for index, article in enumerate(articles, start=1)
+    ]
+    user_content = STYLE_GENERATOR_USER_PROMPT.format(
+        account=account,
+        article_count=len(articles),
+        articles="\n\n".join(blocks),
     )
     return [
         SystemMessage(content=STYLE_GENERATOR_SYSTEM_PROMPT),
@@ -89,10 +110,7 @@ def build_generator_messages(
 
 def build_scorer_messages(account: str, prompt: str) -> list[BaseMessage]:
     """组装评分助手的消息：SystemMessage 提示词 + HumanMessage 公众号名称与待评分提示词。"""
-    user_content = (
-        f"公众号名称：{account}\n"
-        f"待评分的博主对话风格提示词如下：\n\n{prompt}"
-    )
+    user_content = STYLE_SCORER_USER_PROMPT.format(account=account, prompt=prompt)
     return [
         SystemMessage(content=STYLE_SCORER_SYSTEM_PROMPT),
         HumanMessage(content=user_content),

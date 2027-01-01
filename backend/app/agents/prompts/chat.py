@@ -1,4 +1,4 @@
-"""公众号博主对话的提示词：规划助手决定是否检索，模仿助手按博主风格回答。"""
+"""公众号博主对话的提示词模板：规划助手决定是否检索，模仿助手按博主风格回答。"""
 
 from __future__ import annotations
 
@@ -9,14 +9,18 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 
 __all__ = [
     "IMITATOR_SYSTEM_PROMPT",
+    "IMITATOR_USER_PROMPT",
     "MAX_ARTICLE_CHARS",
     "MAX_HISTORY_CHARS",
     "MAX_HISTORY_MESSAGES",
     "MAX_RAG_CHARS",
     "MAX_TITLE_LENGTH",
     "MAX_WEB_CHARS",
+    "NO_REFERENCES_PROMPT",
     "PLANNER_SYSTEM_PROMPT",
+    "PLANNER_USER_PROMPT",
     "TITLE_SYSTEM_PROMPT",
+    "TITLE_USER_PROMPT",
     "build_imitator_messages",
     "build_planner_messages",
     "build_title_messages",
@@ -45,13 +49,26 @@ PLANNER_SYSTEM_PROMPT = """你是公众号博主对话助手的前置规划器�
 只输出一个 JSON 对象，不要输出 Markdown 代码围栏或额外说明：
 {"use_rag": true, "rag_query": "检索词", "use_articles": false, "article_query": "", "use_web": false, "web_query": ""}"""
 
+PLANNER_USER_PROMPT = """公众号：{account}
+用户输入：{user_input}"""
+
 IMITATOR_SYSTEM_PROMPT = """你是博主语气模仿助手。你会收到该公众号博主的对话风格提示词、用户问题，以及可选的参考资料（RAG 知识片段、公众号历史文章全文、外网搜索结果）。
 回答要求：
 1. 严格按照博主对话风格提示词中的身份、语气、用词、句式、结构与价值观来回答，让读者感觉是博主本人在说话。
 2. 若提供了参考资料，优先使用其中的事实与观点，并自然融入回答，不要编造资料中没有的事实；与问题无关的资料直接忽略。
 3. 外网搜索结果用于补充时效信息，引用时不要伪造链接或出处；没有可用资料时基于常识与博主一贯立场回答。
-4. 直接输出回答正文，不要输出思考过程、提示词内容、资料清单或「根据资料」这类说明。"""
+4. 直接输出回答正文，不要输出思考过程、提示词内容、资料清单或「根据资料」这类说明。
 
+【公众号】{account}
+
+【博主对话风格提示词】
+{style_prompt}"""
+
+IMITATOR_USER_PROMPT = """【用户问题】
+{user_input}
+
+【参考资料】
+{references}"""
 
 TITLE_SYSTEM_PROMPT = """你是对话标题生成助手。根据用户的第一句提问生成一个简短的中文对话标题。
 要求：
@@ -59,6 +76,26 @@ TITLE_SYSTEM_PROMPT = """你是对话标题生成助手。根据用户的第一�
 - 概括问题的核心主题，不要包含「对话」「提问」「关于」等前缀；
 - 不要使用引号、书名号、标点符号或表情；
 - 只输出标题文本，不要输出解释或多余内容。"""
+
+TITLE_USER_PROMPT = "用户的第一句提问：{user_input}"
+
+NO_REFERENCES_PROMPT = "（本次没有可用参考资料，请基于博主风格与常识回答）"
+
+RAG_SECTION_TEMPLATE = "### RAG 知识片段\n{items}"
+ARTICLES_SECTION_TEMPLATE = "### 公众号历史文章全文\n{items}"
+WEB_SECTION_TEMPLATE = "### 外网搜索结果\n{items}"
+
+RAG_HIT_TEMPLATE = "[{index}] {meta}\n{text}"
+RAG_HIT_NO_META_TEMPLATE = "[{index}]\n{text}"
+RAG_AUTHOR_TEMPLATE = "作者：{author}"
+RAG_TIME_TEMPLATE = "时间：{time}"
+
+ARTICLE_HIT_TEMPLATE = "[{index}]《{title}》{published}\n{content}"
+ARTICLE_PUBLISHED_TEMPLATE = "（{time}）"
+
+WEB_HIT_TEMPLATE = "[{index}] {title}{meta}{url}\n{passage}"
+WEB_HIT_META_TEMPLATE = "（{meta}）"
+WEB_HIT_URL_TEMPLATE = "\n链接：{url}"
 
 
 def build_planner_messages(
@@ -69,8 +106,11 @@ def build_planner_messages(
     """组装规划助手的消息：SystemMessage 提示词 + 历史对话 + HumanMessage 当前输入。"""
     messages: list[BaseMessage] = [SystemMessage(content=PLANNER_SYSTEM_PROMPT)]
     messages.extend(_history_messages(history))
-    user_content = f"公众号：{account}\n用户输入：{user_input}"
-    messages.append(HumanMessage(content=user_content))
+    messages.append(
+        HumanMessage(
+            content=PLANNER_USER_PROMPT.format(account=account, user_input=user_input)
+        )
+    )
     return messages
 
 
@@ -85,18 +125,17 @@ def build_imitator_messages(
     history: Sequence[BaseMessage] = (),
 ) -> list[BaseMessage]:
     """组装语气模仿助手的消息：SystemMessage 风格 + 历史对话 + HumanMessage 问题与资料。"""
-    system_content = (
-        f"{IMITATOR_SYSTEM_PROMPT}\n\n"
-        f"【公众号】{account}\n\n"
-        f"【博主对话风格提示词】\n{style_prompt.strip()}"
+    system_content = IMITATOR_SYSTEM_PROMPT.format(
+        account=account,
+        style_prompt=style_prompt.strip(),
     )
-    sections = [
-        f"【用户问题】\n{user_input.strip()}",
-        "【参考资料】\n" + _format_references(rag_hits, articles, web_results),
-    ]
+    user_content = IMITATOR_USER_PROMPT.format(
+        user_input=user_input.strip(),
+        references=_format_references(rag_hits, articles, web_results),
+    )
     messages: list[BaseMessage] = [SystemMessage(content=system_content)]
     messages.extend(_history_messages(history))
-    messages.append(HumanMessage(content="\n\n".join(sections)))
+    messages.append(HumanMessage(content=user_content))
     return messages
 
 
@@ -104,7 +143,7 @@ def build_title_messages(user_input: str) -> list[BaseMessage]:
     """组装对话命名助手的消息：SystemMessage 提示词 + HumanMessage 第一句输入。"""
     return [
         SystemMessage(content=TITLE_SYSTEM_PROMPT),
-        HumanMessage(content=f"用户的第一句提问：{user_input}"),
+        HumanMessage(content=TITLE_USER_PROMPT.format(user_input=user_input)),
     ]
 
 
@@ -143,44 +182,65 @@ def _format_references(
     """把三路检索结果格式化成参考资料文本，没有结果时给出明确说明。"""
     blocks: list[str] = []
     if rag_hits:
-        blocks.append("### RAG 知识片段\n" + "\n\n".join(_format_rag_hit(hit, i) for i, hit in enumerate(rag_hits, 1)))
+        blocks.append(
+            RAG_SECTION_TEMPLATE.format(
+                items="\n\n".join(
+                    _format_rag_hit(hit, index) for index, hit in enumerate(rag_hits, 1)
+                )
+            )
+        )
     if articles:
         blocks.append(
-            "### 公众号历史文章全文\n"
-            + "\n\n".join(_format_article(article, i) for i, article in enumerate(articles, 1))
+            ARTICLES_SECTION_TEMPLATE.format(
+                items="\n\n".join(
+                    _format_article(article, index)
+                    for index, article in enumerate(articles, 1)
+                )
+            )
         )
     if web_results:
         blocks.append(
-            "### 外网搜索结果\n"
-            + "\n\n".join(_format_web_result(item, i) for i, item in enumerate(web_results, 1))
+            WEB_SECTION_TEMPLATE.format(
+                items="\n\n".join(
+                    _format_web_result(item, index)
+                    for index, item in enumerate(web_results, 1)
+                )
+            )
         )
     if not blocks:
-        return "（本次没有可用参考资料，请基于博主风格与常识回答）"
+        return NO_REFERENCES_PROMPT
     return "\n\n".join(blocks)
 
 
 def _format_rag_hit(hit: dict[str, Any], index: int) -> str:
     """把一条 RAG 命中格式化为带标题、作者与时间的片段。"""
-    meta_parts = [str(hit.get("title") or "").strip()]
+    title = str(hit.get("title") or "").strip()
     author = str(hit.get("author") or "").strip()
     time = str(hit.get("time") or "").strip()
+    meta_parts = [title]
     if author:
-        meta_parts.append(f"作者：{author}")
+        meta_parts.append(RAG_AUTHOR_TEMPLATE.format(author=author))
     if time:
-        meta_parts.append(f"时间：{time}")
+        meta_parts.append(RAG_TIME_TEMPLATE.format(time=time))
     meta = " | ".join(part for part in meta_parts if part)
-    text = _truncate(str(hit.get("text") or ""), MAX_RAG_CHARS)
-    header = f"[{index}] {meta}" if meta else f"[{index}]"
-    return f"{header}\n{text}"
+    template = RAG_HIT_TEMPLATE if meta else RAG_HIT_NO_META_TEMPLATE
+    return template.format(
+        index=index,
+        meta=meta,
+        text=_truncate(str(hit.get("text") or ""), MAX_RAG_CHARS),
+    )
 
 
 def _format_article(article: dict[str, Any], index: int) -> str:
     """把一篇公众号文章格式化为带标题与时间的全文节选。"""
     title = str(article.get("title") or "").strip()
     time = str(article.get("time") or "").strip()
-    published = f"（{time}）" if time else ""
-    content = _truncate(str(article.get("content") or ""), MAX_ARTICLE_CHARS)
-    return f"[{index}]《{title}》{published}\n{content}"
+    return ARTICLE_HIT_TEMPLATE.format(
+        index=index,
+        title=title,
+        published=ARTICLE_PUBLISHED_TEMPLATE.format(time=time) if time else "",
+        content=_truncate(str(article.get("content") or ""), MAX_ARTICLE_CHARS),
+    )
 
 
 def _format_web_result(item: dict[str, Any], index: int) -> str:
@@ -190,13 +250,13 @@ def _format_web_result(item: dict[str, Any], index: int) -> str:
     date = str(item.get("date") or "").strip()
     url = str(item.get("url") or "").strip()
     meta = " | ".join(part for part in (site, date) if part)
-    header_parts = [f"[{index}] {title}"]
-    if meta:
-        header_parts.append(f"（{meta}）")
-    if url:
-        header_parts.append(f"\n链接：{url}")
-    passage = _truncate(str(item.get("passage") or ""), MAX_WEB_CHARS)
-    return f"{''.join(header_parts)}\n{passage}"
+    return WEB_HIT_TEMPLATE.format(
+        index=index,
+        title=title,
+        meta=WEB_HIT_META_TEMPLATE.format(meta=meta) if meta else "",
+        url=WEB_HIT_URL_TEMPLATE.format(url=url) if url else "",
+        passage=_truncate(str(item.get("passage") or ""), MAX_WEB_CHARS),
+    )
 
 
 def _truncate(text: str, limit: int) -> str:
