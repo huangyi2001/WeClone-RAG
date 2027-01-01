@@ -43,7 +43,7 @@ STYLE_SCORER_SYSTEM_PROMPT = """你是一名严格的提示词质量评审专家
 5. 清晰度（10 分）：表述清楚、无自相矛盾、无空话套话。
 
 只输出一个 JSON 对象，不要输出 Markdown 代码围栏或额外说明：
-{"score": 0 到 100 的整数, "reason": "一句话说明打分理由"}"""
+{"score": 88, "reason": "一句话说明打分理由"}"""
 
 
 @dataclass(frozen=True, slots=True)

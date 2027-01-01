@@ -1,21 +1,38 @@
-"""对话模型装配：从配置创建 LangChain ``ChatOpenAI`` 并统一提取回复文本。"""
+"""对话模型装配：从配置创建 LangChain ``ChatOpenAI``，统一文本与结构化输出调用。"""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import TypeVar
 
+from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_openai import ChatOpenAI
 from openai import OpenAIError
+from pydantic import BaseModel, ValidationError
 
 from app.config import Configuration, get_configuration
 
-__all__ = ["LLMError", "create_chat_model", "invoke_text"]
+__all__ = [
+    "LLMError",
+    "STRUCTURED_OUTPUT_METHOD",
+    "StructuredOutputError",
+    "create_chat_model",
+    "invoke_structured",
+    "invoke_text",
+]
+
+STRUCTURED_OUTPUT_METHOD = "json_mode"
+ModelT = TypeVar("ModelT", bound=BaseModel)
 
 
 class LLMError(RuntimeError):
     """对话模型未配置、调用失败或返回结果不合法。"""
+
+
+class StructuredOutputError(LLMError):
+    """结构化输出解析或 Pydantic 校验失败。"""
 
 
 def create_chat_model(settings: Configuration | None = None) -> ChatOpenAI:
@@ -39,13 +56,45 @@ async def invoke_text(model: BaseChatModel, messages: Sequence[BaseMessage]) -> 
     try:
         response = await model.ainvoke(messages)
     except OpenAIError as exc:
-        status_code = getattr(exc, "status_code", None)
-        if status_code in (401, 403):
-            raise LLMError(
-                f"对话模型鉴权失败（{status_code}），请检查 .env 中的 LLM_API_KEY: {exc}"
-            ) from exc
-        raise LLMError(f"对话模型调用失败: {exc}") from exc
+        raise _translate_openai_error(exc) from exc
     return _message_text(response)
+
+
+async def invoke_structured(
+    model: BaseChatModel,
+    schema: type[ModelT],
+    messages: Sequence[BaseMessage],
+    *,
+    method: str = STRUCTURED_OUTPUT_METHOD,
+) -> ModelT:
+    """通过 model.with_structured_output 调用模型并按 Pydantic 模型返回结构化结果。"""
+    try:
+        runnable = model.with_structured_output(schema, method=method)
+        result = await runnable.ainvoke(messages)
+    except OpenAIError as exc:
+        raise _translate_openai_error(exc) from exc
+    except (OutputParserException, ValidationError) as exc:
+        raise StructuredOutputError(
+            f"结构化输出解析失败（{schema.__name__}）: {exc}"
+        ) from exc
+    if isinstance(result, schema):
+        return result
+    try:
+        return schema.model_validate(result)
+    except ValidationError as exc:
+        raise StructuredOutputError(
+            f"结构化输出校验失败（{schema.__name__}）: {exc}"
+        ) from exc
+
+
+def _translate_openai_error(exc: OpenAIError) -> LLMError:
+    """把 OpenAI SDK 异常转换成带配置提示的 LLMError。"""
+    status_code = getattr(exc, "status_code", None)
+    if status_code in (401, 403):
+        return LLMError(
+            f"对话模型鉴权失败（{status_code}），请检查 .env 中的 LLM_API_KEY: {exc}"
+        )
+    return LLMError(f"对话模型调用失败: {exc}")
 
 
 def _message_text(response: AIMessage | BaseMessage) -> str:

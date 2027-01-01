@@ -1,36 +1,36 @@
-"""博主对话风格的两个助手：一个生成详细提示词，一个对提示词打分。
-
-``StylePromptGenerator`` 读取公众号最近文章生成风格提示词；
-``StylePromptScorer`` 对生成的提示词按 100 分制打分并给出理由。
-"""
+"""博主对话风格的两个助手：一个生成详细提示词，一个用结构化输出对提示词打分。"""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
 
-from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
-from langchain_core.output_parsers import JsonOutputParser
+from pydantic import BaseModel, Field, field_validator
 
 from app.agents.prompts.blogger_style import (
     StyleSourceArticle,
     build_generator_messages,
     build_scorer_messages,
 )
-from app.core.chat_model import LLMError, invoke_text
+from app.core.chat_model import LLMError, invoke_structured, invoke_text
 
-__all__ = ["StylePromptGenerator", "StylePromptScorer", "StyleScore", "parse_score"]
-
-_JSON_PARSER = JsonOutputParser()
+__all__ = ["StylePromptGenerator", "StylePromptScorer", "StyleScore"]
 
 
-@dataclass(frozen=True, slots=True)
-class StyleScore:
-    """评分助手给出的分数与理由。"""
+class StyleScore(BaseModel):
+    """评分助手给出的分数与理由，同时作为 with_structured_output 的输出模型。"""
 
-    score: int
-    reason: str
+    score: int = Field(ge=0, le=100, description="0 到 100 的整数评分")
+    reason: str = Field(default="", description="一句话说明打分理由")
+
+    @field_validator("score", mode="before")
+    @classmethod
+    def _parse_score(cls, value: object) -> int:
+        """把模型返回的数字或字符串分数转成整数，无法转换时抛校验错误。"""
+        coerced = _coerce_score(value)
+        if coerced is None:
+            raise ValueError(f"分数不合法: {value!r}")
+        return coerced
 
 
 class StylePromptGenerator:
@@ -51,33 +51,19 @@ class StylePromptGenerator:
 
 
 class StylePromptScorer:
-    """评分助手：对生成的风格提示词按 100 分制打分。"""
+    """评分助手：通过 with_structured_output 对提示词按 100 分制打分。"""
 
     def __init__(self, llm: BaseChatModel) -> None:
         """保存 LangChain 聊天模型对象。"""
         self.llm = llm
 
     async def score(self, account: str, prompt: str) -> StyleScore:
-        """调用大模型给提示词打分，解析 JSON 结果并校验分数范围。"""
-        content = await invoke_text(self.llm, build_scorer_messages(account, prompt))
-        return parse_score(content)
-
-
-def parse_score(content: str) -> StyleScore:
-    """用 LangChain 的 JsonOutputParser 解析评分文本，校验 0-100 的整数分数与理由。"""
-    text = content.strip()
-    try:
-        data = _JSON_PARSER.parse(text)
-    except OutputParserException as exc:
-        raise LLMError(f"评分助手返回格式无法解析: {content[:200]}") from exc
-    if not isinstance(data, dict) or "score" not in data:
-        raise LLMError(f"评分助手返回缺少 score 字段: {content[:200]}")
-    raw_score = data.get("score")
-    reason = str(data.get("reason") or "").strip()
-    score = _coerce_score(raw_score)
-    if score is None or not 0 <= score <= 100:
-        raise LLMError(f"评分助手返回的分数不合法: {raw_score!r}")
-    return StyleScore(score=score, reason=reason)
+        """调用大模型输出结构化分数与理由，解析或校验失败抛 StructuredOutputError。"""
+        return await invoke_structured(
+            self.llm,
+            StyleScore,
+            build_scorer_messages(account, prompt),
+        )
 
 
 def _coerce_score(value: object) -> int | None:

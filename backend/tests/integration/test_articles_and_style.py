@@ -7,18 +7,21 @@ import json
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
+from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from app.agents.blogger_style import StyleScore, parse_score
+from app.agents.blogger_style import StylePromptScorer, StyleScore
 from app.config import Configuration
-from app.core.chat_model import LLMError, create_chat_model, invoke_text
+from app.core.chat_model import LLMError, create_chat_model, invoke_structured, invoke_text
 from app.core.exceptions import NotFoundError
 from app.models import Article, Base, BloggerStyle
 from app.services.article_service import ArticleImportResult, ArticleService, parse_published_at
@@ -46,19 +49,47 @@ SYNTHETIC_MD = """# 第一篇
 
 
 class FakeLLM:
-    """记录消息并按队列返回 AIMessage 的 LangChain 聊天模型替身。"""
+    """记录消息并按队列返回文本或结构化结果的聊天模型替身。"""
 
-    def __init__(self, responses: list[str]) -> None:
+    def __init__(self, responses: list[Any]) -> None:
         """设置预设回复队列与调用记录。"""
         self.responses = list(responses)
         self.calls: list[list[BaseMessage]] = []
 
     async def ainvoke(self, messages: Sequence[BaseMessage], **kwargs: object) -> AIMessage:
-        """记录 LangChain 消息并弹出下一条预设回复，包装为 AIMessage 返回。"""
+        """记录消息并弹出下一条预设回复，包装为 AIMessage 返回。"""
         self.calls.append(list(messages))
         if not self.responses:
             raise AssertionError("FakeLLM 预设回复已用完")
-        return AIMessage(content=self.responses.pop(0))
+        value = self.responses.pop(0)
+        if isinstance(value, Exception):
+            raise value
+        return AIMessage(content=str(value))
+
+    def with_structured_output(self, schema: type[Any], **kwargs: object) -> Any:
+        """返回模拟 with_structured_output 的结构化调用对象。"""
+        llm = self
+
+        class _Structured:
+            """按 schema 校验预设回复或抛出预设异常。"""
+
+            async def ainvoke(
+                self,
+                messages: Sequence[BaseMessage],
+                **call_kwargs: object,
+            ) -> Any:
+                """记录消息并弹出下一条回复，按目标 schema 校验后返回。"""
+                llm.calls.append(list(messages))
+                if not llm.responses:
+                    raise AssertionError("FakeLLM 预设回复已用完")
+                value = llm.responses.pop(0)
+                if isinstance(value, Exception):
+                    raise value
+                if isinstance(value, schema):
+                    return value
+                return schema.model_validate(value)
+
+        return _Structured()
 
 
 class _FailingArticleService(ArticleService):
@@ -179,19 +210,48 @@ def test_parse_published_at() -> None:
     assert parse_published_at("") is None and parse_published_at("2026/01/02") is None
 
 
-def test_parse_score_formats() -> None:
-    """校验 JsonOutputParser 对评分 JSON、代码围栏、字符串分数的解析与异常文本处理。"""
-    assert parse_score('{"score": 86, "reason": "细节具体"}') == StyleScore(86, "细节具体")
-    assert parse_score('```json\n{"score": 90, "reason": "完整"}\n```').score == 90
-    assert parse_score('{"score": "0", "reason": "空"}').score == 0
-    with pytest.raises(LLMError):
-        parse_score('评审结果：{"score": 0, "reason": "空"}')
-    with pytest.raises(LLMError):
-        parse_score("综合评分：75分，细节尚可")
-    with pytest.raises(LLMError):
-        parse_score("无法给出评分")
-    with pytest.raises(LLMError):
-        parse_score('{"score": 120, "reason": "超范围"}')
+def test_style_score_schema_validation() -> None:
+    """校验评分输出模型的字段约束、字符串数字转换与非法值报错。"""
+    assert StyleScore.model_validate({"score": 86, "reason": "细节具体"}) == StyleScore(
+        score=86,
+        reason="细节具体",
+    )
+    assert StyleScore.model_validate({"score": "0", "reason": "空"}).score == 0
+    assert StyleScore.model_validate({"score": 90.0, "reason": "完整"}).score == 90
+    with pytest.raises(ValidationError):
+        StyleScore.model_validate({"score": 120, "reason": "超范围"})
+    with pytest.raises(ValidationError):
+        StyleScore.model_validate({"score": "不是数字", "reason": "x"})
+    with pytest.raises(ValidationError):
+        StyleScore.model_validate({"reason": "缺分数"})
+
+
+async def _scorer_structured_flow() -> None:
+    """校验评分助手通过 with_structured_output 获取结构化结果并统一处理解析错误。"""
+    fake = FakeLLM(
+        [
+            {"score": 88, "reason": "细节具体"},
+            OutputParserException("模型没有返回合法 JSON"),
+            {"score": 120, "reason": "超范围"},
+        ]
+    )
+    scorer = StylePromptScorer(fake)
+    result = await scorer.score("金渐成", "你是金渐成……")
+    print("结构化评分:", result)
+    assert result == StyleScore(score=88, reason="细节具体")
+    assert [type(item) for item in fake.calls[0]] == [SystemMessage, HumanMessage]
+    with pytest.raises(LLMError) as parse_err:
+        await scorer.score("金渐成", "提示词")
+    print("解析错误:", parse_err.value)
+    assert "结构化输出解析失败" in str(parse_err.value)
+    with pytest.raises(LLMError) as range_err:
+        await scorer.score("金渐成", "提示词")
+    assert "结构化输出解析失败" in str(range_err.value)
+
+
+def test_style_scorer_with_structured_output() -> None:
+    """校验评分助手结构化调用、输出模型校验与解析失败报错。"""
+    asyncio.run(_scorer_structured_flow())
 
 
 async def _llm_flow() -> None:
@@ -274,6 +334,52 @@ async def _llm_flow() -> None:
     with pytest.raises(LLMError, match="LLM_API_KEY"):
         create_chat_model(Configuration(llm_api_key=""))
 
+    structured_seen: list[httpx.Request] = []
+
+    def structured_handler(request: httpx.Request) -> httpx.Response:
+        """记录结构化请求并返回评分 JSON。"""
+        structured_seen.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-structured",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "hy4-flash",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": '{"score": 88, "reason": "结构化输出"}',
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    structured_client = httpx.AsyncClient(transport=httpx.MockTransport(structured_handler))
+    try:
+        structured_model = ChatOpenAI(
+            model="hy4-flash",
+            base_url="https://example.test/v1",
+            api_key="sk-test",
+            max_retries=0,
+            http_async_client=structured_client,
+        )
+        score = await invoke_structured(
+            structured_model,
+            StyleScore,
+            [SystemMessage(content="输出评分 JSON"), HumanMessage(content="待评分提示词")],
+        )
+    finally:
+        await structured_client.aclose()
+    print("真实 ChatOpenAI 结构化结果:", score)
+    assert score == StyleScore(score=88, reason="结构化输出")
+    structured_payload = json.loads(structured_seen[0].content)
+    assert structured_payload["response_format"] == {"type": "json_object"}
+
 
 def test_chat_openai_creation_and_request() -> None:
     """校验 ChatOpenAI 配置映射、请求构造、鉴权错误提示与未配置密钥报错。"""
@@ -317,7 +423,7 @@ async def _style_flow() -> None:
         fake = FakeLLM(
             [
                 "你是公众号「金渐成」的模仿助手，语气冷静克制。",
-                '```json\n{"score": 88, "reason": "语气还原准确"}\n```',
+                {"score": 88, "reason": "语气还原准确"},
             ]
         )
         settings = Configuration(llm_model="hy4-flash")
@@ -362,7 +468,7 @@ async def _style_flow() -> None:
             assert total == 1
 
             fake.responses.extend(
-                ["更新后的风格提示词", '{"score": 92, "reason": "更详细具体"}']
+                ["更新后的风格提示词", {"score": 92, "reason": "更详细具体"}]
             )
             refreshed = await service.get_or_generate(session, "金渐成", refresh=True)
             assert refreshed.prompt == "更新后的风格提示词" and refreshed.score == 92

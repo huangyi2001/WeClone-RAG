@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
+from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import select
@@ -23,9 +24,9 @@ from sqlalchemy.pool import StaticPool
 from app.agents.chat_assistant import (
     ChatPlan,
     ConversationNamer,
+    QueryPlanner,
     fallback_plan,
     normalize_title,
-    parse_plan,
 )
 from app.agents.graph import build_chat_graph
 from app.config import Configuration
@@ -43,9 +44,9 @@ from app.services.style_service import StyleService
 
 
 class FakeLLM:
-    """记录消息并按队列返回 AIMessage 的 LangChain 聊天模型替身。"""
+    """记录消息并按队列返回文本或结构化结果的 LangChain 聊天模型替身。"""
 
-    def __init__(self, responses: list[str]) -> None:
+    def __init__(self, responses: list[Any]) -> None:
         """设置预设回复队列与调用记录。"""
         self.responses = list(responses)
         self.calls: list[list[BaseMessage]] = []
@@ -55,7 +56,35 @@ class FakeLLM:
         self.calls.append(list(messages))
         if not self.responses:
             raise AssertionError("FakeLLM 预设回复已用完")
-        return AIMessage(content=self.responses.pop(0))
+        value = self.responses.pop(0)
+        if isinstance(value, Exception):
+            raise value
+        return AIMessage(content=str(value))
+
+    def with_structured_output(self, schema: type[Any], **kwargs: object) -> Any:
+        """返回模拟 with_structured_output 的结构化调用对象。"""
+        llm = self
+
+        class _Structured:
+            """按 schema 校验预设回复或抛出预设异常。"""
+
+            async def ainvoke(
+                self,
+                messages: Sequence[BaseMessage],
+                **call_kwargs: object,
+            ) -> Any:
+                """记录消息并弹出下一条回复，按目标 schema 校验后返回。"""
+                llm.calls.append(list(messages))
+                if not llm.responses:
+                    raise AssertionError("FakeLLM 预设回复已用完")
+                value = llm.responses.pop(0)
+                if isinstance(value, Exception):
+                    raise value
+                if isinstance(value, schema):
+                    return value
+                return schema.model_validate(value)
+
+        return _Structured()
 
 
 class FakeRagService:
@@ -180,28 +209,23 @@ def _seed_style(account: str = "金渐成") -> BloggerStyle:
     )
 
 
-PLAN_ALL = json.dumps(
-    {
-        "use_rag": True,
-        "rag_query": "黄金 长期 观点",
-        "use_articles": True,
-        "article_query": "黄金 逻辑",
-        "use_web": True,
-        "web_query": "今日金价 走势",
-    },
-    ensure_ascii=False,
-)
+PLAN_ALL = {
+    "use_rag": True,
+    "rag_query": "黄金 长期 观点",
+    "use_articles": True,
+    "article_query": "黄金 逻辑",
+    "use_web": True,
+    "web_query": "今日金价 走势",
+}
 
-PLAN_NONE = json.dumps(
-    {
-        "use_rag": False,
-        "rag_query": "",
-        "use_articles": False,
-        "article_query": "",
-        "use_web": False,
-        "web_query": "",
-    }
-)
+PLAN_NONE = {
+    "use_rag": False,
+    "rag_query": "",
+    "use_articles": False,
+    "article_query": "",
+    "use_web": False,
+    "web_query": "",
+}
 
 
 def _sample_rag_hits() -> list[RagHit]:
@@ -457,17 +481,32 @@ def test_chat_graph_degrades_on_branch_errors() -> None:
     asyncio.run(_degrade_flow())
 
 
-def test_parse_plan_variants() -> None:
-    """校验规划结果解析：代码围栏、中文布尔、缺省检索词与无法解析兜底。"""
-    fenced = '```json\n{"use_rag": "是", "rag_query": "", "use_web": 1, "web_query": "最新金价"}\n```'
-    plan = parse_plan(fenced, "黄金还能买吗")
-    print("解析结果:", plan)
+async def _planner_structured_flow() -> None:
+    """校验规划助手结构化输出：布尔归一、空检索词回退与解析失败兜底。"""
+    fake = FakeLLM(
+        [
+            {"use_rag": "是", "rag_query": "", "use_web": 1, "web_query": "最新金价"},
+            OutputParserException("模型没有返回合法 JSON"),
+        ]
+    )
+    planner = QueryPlanner(fake)
+    plan = await planner.plan("黄金还能买吗", "金渐成")
+    print("结构化规划结果:", plan)
     assert plan.use_rag and plan.rag_query == "黄金还能买吗"
     assert plan.use_web and plan.web_query == "最新金价"
     assert not plan.use_articles
+    assert [type(item) for item in fake.calls[0]] == [SystemMessage, HumanMessage]
 
-    broken = parse_plan("我无法给出建议", "美股怎么看")
-    assert broken == fallback_plan("美股怎么看") == ChatPlan(use_rag=True, rag_query="美股怎么看")
+    broken = await planner.plan("美股怎么看", "金渐成")
+    assert broken == fallback_plan("美股怎么看") == ChatPlan(
+        use_rag=True,
+        rag_query="美股怎么看",
+    )
+
+
+def test_planner_structured_output_and_fallback() -> None:
+    """校验规划助手结构化输出、字段归一化与解析失败回退 RAG。"""
+    asyncio.run(_planner_structured_flow())
 
 
 async def _article_search_flow() -> None:
