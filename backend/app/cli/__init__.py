@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import typer
 
+from app.core.logging import setup_logging
+
 cli = typer.Typer(add_completion=False, help="WeClone-RAG 命令行工具")
 
 from app.cli import (
@@ -31,4 +33,5 @@ from app.cli import (
 
 def main() -> None:
     """命令行入口，供 ``python -m app.cli`` 与 ``weclone`` 调用。"""
+    setup_logging()
     cli()

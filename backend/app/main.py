@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from app.api.router import api_router
 from app.config import get_configuration
 from app.core.exceptions import AppError
+from app.core.logging import setup_logging
 
 
 async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
@@ -20,6 +21,7 @@ async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
 
 def create_app() -> FastAPI:
     """创建 FastAPI 应用并挂载路由与异常处理器。"""
+    setup_logging()
     settings = get_configuration()
     app = FastAPI(title=settings.app_name, debug=settings.debug)
     app.add_exception_handler(AppError, app_error_handler)

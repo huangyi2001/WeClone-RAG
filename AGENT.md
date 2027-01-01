@@ -30,7 +30,7 @@ backend/app/
 ├── rag/             向量接口客户端 embedding.py 与 LanceDB 封装 vector_store.py
 ├── memory/          长期记忆抽取、存储、召回
 ├── models/          SQLAlchemy ORM（users / refresh_tokens / conversations / articles / blogger_styles）
-├── core/            基础设施：security / db / checkpoint / chat_model / web_search / exceptions（redis / rate_limit 待建）
+├── core/            基础设施：security / db / checkpoint / chat_model / web_search / logging / exceptions（redis / rate_limit 待建）
 ├── workers/         后台任务：ingest_worker / memory_worker
 ├── utils/           辅助模块：Markdown 解析、文件扫描与 success 目录处理
 ├── dependencies.py  get_db / get_current_user / get_chat_service
@@ -65,6 +65,7 @@ scripts/  docs/
 - 文章全文检索用 `ArticleService.search_relevant(session, account, query, limit)`：按关键词匹配该公众号文章的标题与正文并按相关度排序，无命中时回退最近文章。
 - 流式对话：chat_service 启动后台任务跑图并写 Redis Stream，SSE 接口只负责消费转发，支持 `last_id` 断线续传与取消生成。
 - 所有会话、知识库、记忆查询必须带 `user_id` 条件，避免越权。
+- 运行日志统一用 loguru：`core/logging.py` 导出 `logger` 与幂等的 `setup_logging()`（CLI `main()` 与 FastAPI `create_app()` 启动时初始化，输出到 stderr，格式 `时间 | 级别 | 模块 - 消息`）；只在关键阶段打简短中文日志指明执行进度（会话准备、`load_style` / `agent` / `finalize` 节点、工具查询与返回条数、对话标题），工具异常用 `logger.warning`，不逐条打印消息内容或大段文本。
 
 ## 鉴权设计
 

@@ -39,6 +39,7 @@ from app.agents.prompts.chat import CHAT_AGENT_SYSTEM_PROMPT
 from app.agents.state import ChatContext, ChatState
 from app.agents.tools import CHAT_TOOLS
 from app.core.chat_model import LLMError, invoke_message
+from app.core.logging import logger
 
 __all__ = ["MAX_TOOL_ROUNDS", "build_chat_graph", "get_chat_graph"]
 
@@ -48,7 +49,10 @@ MAX_TOOL_ROUNDS = 4
 async def load_style_node(state: ChatState, runtime: Runtime[ChatContext]) -> dict[str, Any]:
     """按公众号加载博主对话风格提示词，未生成过则自动生成并落库。"""
     context = runtime.context
-    prompt = await context.style_service.get_prompt(context.session, state["account"])
+    account = state["account"]
+    logger.info("load_style | 获取博主「{}」风格提示词", account)
+    prompt = await context.style_service.get_prompt(context.session, account)
+    logger.info("load_style | 风格提示词就绪（{} 字）", len(prompt))
     return {"style_prompt": prompt}
 
 
@@ -74,6 +78,11 @@ async def agent_node(state: ChatState, runtime: Runtime[ChatContext]) -> dict[st
     if _tool_rounds(history) < MAX_TOOL_ROUNDS:
         model = model.bind_tools(CHAT_TOOLS)
     response = await invoke_message(model, messages)
+    if isinstance(response, AIMessage) and response.tool_calls:
+        names = ", ".join(call["name"] for call in response.tool_calls)
+        logger.info("agent | 第 {} 轮调用工具：{}", _tool_rounds(history) + 1, names)
+    else:
+        logger.info("agent | 模型给出最终回答")
     return {"messages": [response]}
 
 
@@ -89,7 +98,9 @@ def route_after_agent(state: ChatState) -> Literal["tools", "finalize"]:
 
 async def finalize_node(state: ChatState) -> dict[str, Any]:
     """提取最终回答，工具调用与 ToolMessage 不清理，随 checkpoint 保留在对话记录中。"""
-    return {"answer": _final_answer(state.get("messages", []))}
+    answer = _final_answer(state.get("messages", []))
+    logger.info("finalize | 最终回答生成完成（{} 字）", len(answer))
+    return {"answer": answer}
 
 
 def build_chat_graph(checkpointer: BaseCheckpointSaver | None = None) -> CompiledStateGraph:

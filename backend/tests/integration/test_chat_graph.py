@@ -21,6 +21,7 @@ from langchain_core.messages import (
 )
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.checkpoint.memory import InMemorySaver
+from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
@@ -289,13 +290,35 @@ async def _react_flow() -> None:
             web_search=web,
             checkpointer=saver,
         )
-        async with factory() as session:
-            result = await service.answer(
-                session,
-                user_id=uuid.uuid4(),
-                account="金渐成",
-                input="现在还能买黄金吗？",
-            )
+        log_records: list[str] = []
+        handler_id = logger.add(
+            lambda message: log_records.append(str(message)), format="{message}", level="INFO"
+        )
+        try:
+            async with factory() as session:
+                result = await service.answer(
+                    session,
+                    user_id=uuid.uuid4(),
+                    account="金渐成",
+                    input="现在还能买黄金吗？",
+                )
+        finally:
+            logger.remove(handler_id)
+
+        print("运行日志:", [item.strip() for item in log_records])
+        joined_logs = "\n".join(log_records)
+        assert "chat | 新建会话 thread_id=" in joined_logs
+        assert "chat | 对话图就绪，开始执行" in joined_logs
+        assert "load_style | 获取博主「金渐成」风格提示词" in joined_logs
+        assert "load_style | 风格提示词就绪" in joined_logs
+        assert "agent | 第 1 轮调用工具：search_rag, search_articles, search_yuanbao" in joined_logs
+        assert "tools | search_rag 查询：黄金 长期 观点" in joined_logs
+        assert "tools | search_rag 返回 2 条" in joined_logs
+        assert "tools | search_articles 查询：黄金 逻辑" in joined_logs
+        assert "tools | search_yuanbao 查询：今日金价 走势" in joined_logs
+        assert "agent | 模型给出最终回答" in joined_logs
+        assert "finalize | 最终回答生成完成" in joined_logs
+        assert "chat | 对话标题：黄金现在能买吗" in joined_logs
 
         assert result.answer == "黄金长期看多，但别追高，分批来。"
         assert len(result.thread_id) == 32

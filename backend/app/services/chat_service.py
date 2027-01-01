@@ -17,6 +17,7 @@ from app.config import Configuration, get_configuration
 from app.core.chat_model import LLMError, create_chat_model
 from app.core.checkpoint import CheckpointerError, get_postgres_checkpointer
 from app.core.exceptions import AppError, BadRequestError, NotFoundError
+from app.core.logging import logger
 from app.core.web_search import WebSearcher, YuanbaoSearchClient
 from app.models import Conversation
 from app.services.article_service import ArticleService
@@ -115,6 +116,12 @@ class ChatService:
         else:
             conversation, is_new = self._create_conversation(session, user_id, name)
             name = conversation.account
+        logger.info(
+            "chat | {}会话 thread_id={}，公众号={}",
+            "新建" if is_new else "续聊",
+            conversation.thread_id,
+            name,
+        )
 
         trace = ToolTrace()
         context = ChatContext(
@@ -130,6 +137,7 @@ class ChatService:
             web_count=self.web_count,
         )
         graph = await self._resolve_graph()
+        logger.info("chat | 对话图就绪，开始执行")
         config = self.settings.runnable_config(thread_id=conversation.thread_id)
         try:
             state = await graph.ainvoke(
@@ -142,6 +150,7 @@ class ChatService:
 
         if is_new:
             conversation.title = await self.namer.name(text)
+            logger.info("chat | 对话标题：{}", conversation.title)
         await session.commit()
         return ChatResult(
             thread_id=conversation.thread_id,

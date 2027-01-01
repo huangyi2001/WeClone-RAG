@@ -18,6 +18,7 @@ from app.agents.prompts.tools import (
     format_web_results,
 )
 from app.agents.state import ChatContext
+from app.core.logging import logger
 
 __all__ = ["CHAT_TOOLS", "search_articles", "search_rag", "search_yuanbao"]
 
@@ -28,15 +29,18 @@ async def search_rag(query: str, runtime: ToolRuntime[ChatContext]) -> str:
     context = runtime.context
     arguments: dict[str, Any] = {"query": query}
     record = context.trace.start_call("search_rag", arguments)
+    logger.info("tools | search_rag 查询：{}", query)
     try:
         hits = await asyncio.to_thread(context.rag_service.search, query, top_k=context.rag_top_k)
     except Exception as exc:
         error = _format_error(exc)
         context.trace.mark_failed(record)
         context.trace.add_error("search_rag", error)
+        logger.warning("tools | search_rag 失败：{}", error)
         return RAG_ERROR_PROMPT.format(error=error)
     records = [hit.to_dict() for hit in hits]
     context.trace.rag_hits.extend(records)
+    logger.info("tools | search_rag 返回 {} 条", len(records))
     return format_rag_hits(records)
 
 
@@ -47,6 +51,7 @@ async def search_articles(query: str, runtime: ToolRuntime[ChatContext]) -> str:
     account = str(runtime.state.get("account") or "").strip()
     arguments: dict[str, Any] = {"query": query}
     record = context.trace.start_call("search_articles", arguments)
+    logger.info("tools | search_articles 查询：{}", query)
     try:
         rows = await context.article_service.search_relevant(
             context.session,
@@ -58,11 +63,13 @@ async def search_articles(query: str, runtime: ToolRuntime[ChatContext]) -> str:
         error = _format_error(exc)
         context.trace.mark_failed(record)
         context.trace.add_error("search_articles", error)
+        logger.warning("tools | search_articles 失败：{}", error)
         return ARTICLES_ERROR_PROMPT.format(error=error)
     articles = [
         {"title": row.title, "time": _format_time(row.published_at)} for row in rows
     ]
     context.trace.articles.extend(articles)
+    logger.info("tools | search_articles 返回 {} 篇", len(rows))
     return format_articles(
         account=account,
         query=query,
@@ -83,15 +90,18 @@ async def search_yuanbao(query: str, runtime: ToolRuntime[ChatContext]) -> str:
     context = runtime.context
     arguments: dict[str, Any] = {"query": query}
     record = context.trace.start_call("search_yuanbao", arguments)
+    logger.info("tools | search_yuanbao 查询：{}", query)
     try:
         results = await context.web_search.search(query, count=context.web_count)
     except Exception as exc:
         error = _format_error(exc)
         context.trace.mark_failed(record)
         context.trace.add_error("search_yuanbao", error)
+        logger.warning("tools | search_yuanbao 失败：{}", error)
         return WEB_ERROR_PROMPT.format(error=error)
     records = [result.to_dict() for result in results]
     context.trace.web_results.extend(records)
+    logger.info("tools | search_yuanbao 返回 {} 条", len(records))
     return format_web_results(query=query, results=records)
 
 

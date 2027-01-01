@@ -28,6 +28,7 @@ dependencies = [
     "pyarrow",
     "typer",
     "grandalf",
+    "loguru",
 ]
 
 [project.optional-dependencies]
