@@ -11,7 +11,8 @@
   由模型决定调用哪些工具或直接回答；
 - ``tools`` 是 LangGraph ``ToolNode``，执行模型给出的 tool_calls 并把 ToolMessage 回传给模型查看，
   形成 ReAct 循环；单轮最多 ``MAX_TOOL_ROUNDS`` 轮工具调用；
-- ``finalize`` 取出最终回答并用 RemoveMessage 清理本轮工具中间消息，让 checkpoint 只保留对话轮次。
+- ``finalize`` 取出最终回答；本轮的工具调用 AIMessage 与 ToolMessage 一并留在 ``messages`` 里，
+  随 checkpoint 持久化，下一轮对话模型能看到上一轮调用过哪些工具、拿到了什么结果。
 """
 
 from __future__ import annotations
@@ -24,7 +25,6 @@ from langchain_core.messages import (
     AnyMessage,
     BaseMessage,
     HumanMessage,
-    RemoveMessage,
     SystemMessage,
     ToolMessage,
 )
@@ -88,19 +88,8 @@ def route_after_agent(state: ChatState) -> Literal["tools", "finalize"]:
 
 
 async def finalize_node(state: ChatState) -> dict[str, Any]:
-    """提取最终回答并清理本轮工具调用中间消息，让 checkpoint 只保留对话轮次。"""
-    messages = list(state.get("messages", []))
-    answer = _final_answer(messages)
-    removals = [
-        RemoveMessage(id=message.id)
-        for message in messages
-        if message.id
-        and (
-            isinstance(message, ToolMessage)
-            or (isinstance(message, AIMessage) and bool(message.tool_calls))
-        )
-    ]
-    return {"answer": answer, "messages": removals}
+    """提取最终回答，工具调用与 ToolMessage 不清理，随 checkpoint 保留在对话记录中。"""
+    return {"answer": _final_answer(state.get("messages", []))}
 
 
 def build_chat_graph(checkpointer: BaseCheckpointSaver | None = None) -> CompiledStateGraph:
@@ -137,9 +126,16 @@ def get_chat_graph() -> CompiledStateGraph:
 
 
 def _tool_rounds(messages: Sequence[AnyMessage]) -> int:
-    """统计消息历史中模型发起工具调用的轮数。"""
+    """统计本轮（最后一条 HumanMessage 之后）模型发起工具调用的轮数，历史轮次不计入上限。"""
+    start = 0
+    for index in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[index], HumanMessage):
+            start = index + 1
+            break
     return sum(
-        1 for message in messages if isinstance(message, AIMessage) and bool(message.tool_calls)
+        1
+        for message in messages[start:]
+        if isinstance(message, AIMessage) and bool(message.tool_calls)
     )
 
 

@@ -259,7 +259,7 @@ def _make_service(
 
 
 async def _react_flow() -> None:
-    """校验 ReAct 循环：模型决定调用三个工具，工具结果回传模型查看后再作答并清理中间消息。"""
+    """校验 ReAct 循环：模型决定调用三个工具，工具结果回传模型查看后再作答，结果保留进 checkpoint。"""
     engine, factory = await _create_factory()
     try:
         async with factory() as session:
@@ -346,20 +346,37 @@ async def _react_flow() -> None:
 
         graph = build_chat_graph(saver)
         snapshot = await graph.aget_state({"configurable": {"thread_id": result.thread_id}})
-        contents = [message.content for message in snapshot.values["messages"]]
-        print("checkpoint 清理后消息:", contents)
-        assert contents == ["现在还能买黄金吗？", "黄金长期看多，但别追高，分批来。"]
-        assert all(
-            not isinstance(message, ToolMessage)
-            and not (isinstance(message, AIMessage) and message.tool_calls)
-            for message in snapshot.values["messages"]
+        stored = snapshot.values["messages"]
+        print(
+            "checkpoint 消息类型:",
+            [type(message).__name__ for message in stored],
+            [message.content[:20] for message in stored],
         )
+        assert [type(message) for message in stored] == [
+            HumanMessage,
+            AIMessage,
+            ToolMessage,
+            ToolMessage,
+            ToolMessage,
+            AIMessage,
+        ]
+        assert stored[0].content == "现在还能买黄金吗？"
+        assert isinstance(stored[1], AIMessage) and len(stored[1].tool_calls) == 3
+        tool_history = [message for message in stored if isinstance(message, ToolMessage)]
+        assert [message.tool_call_id for message in tool_history] == [
+            call["id"] for call in stored[1].tool_calls
+        ]
+        history_text = "\n".join(message.content for message in tool_history)
+        assert "黄金的长期逻辑是货币贬值与避险需求。" in history_text
+        assert "黄金的长期逻辑是货币贬值与避险需求，短期波动不改长期趋势。" in history_text
+        assert "国际金价昨日冲高后回落" in history_text
+        assert stored[-1].content == "黄金长期看多，但别追高，分批来。"
     finally:
         await engine.dispose()
 
 
 def test_chat_graph_react_tool_loop() -> None:
-    """校验 ReAct 工具循环、工具结果回传模型、轨迹记录与 checkpoint 清理。"""
+    """校验 ReAct 工具循环、工具结果回传模型、轨迹记录与 ToolMessage 持久化。"""
     asyncio.run(_react_flow())
 
 
@@ -512,6 +529,72 @@ async def _max_rounds_flow() -> None:
 def test_chat_graph_max_tool_rounds() -> None:
     """校验达到工具调用轮次上限后模型被强制直接回答。"""
     asyncio.run(_max_rounds_flow())
+
+
+async def _history_tool_flow() -> None:
+    """校验上一轮工具调用与 ToolMessage 留在历史里，且工具轮次按本轮重新计数。"""
+    engine, factory = await _create_factory()
+    try:
+        async with factory() as session:
+            session.add(_seed_style())
+            await session.commit()
+
+        responses: list[Any] = [
+            _tool_calls(("search_rag", f"黄金 {index}"), prefix=f"first{index}")
+            for index in range(MAX_TOOL_ROUNDS)
+        ]
+        responses.append("第一轮基于资料回答。")
+        responses.append("黄金怎么看")
+        responses.append(_tool_calls(("search_rag", "白银 走势"), prefix="second"))
+        responses.append("第二轮接着查白银。")
+        llm = FakeLLM(responses)
+        rag = FakeRagService(_sample_rag_hits())
+        service = _make_service(
+            llm,
+            style_service=StyleService(settings=Configuration(), llm=FakeLLM([])),
+            article_service=FakeArticleService(),
+            rag_service=rag,
+            web_search=FakeWebSearch(),
+        )
+        user_id = uuid.uuid4()
+        async with factory() as session:
+            first = await service.answer(
+                session,
+                user_id=user_id,
+                account="金渐成",
+                input="黄金你怎么看？",
+            )
+            second = await service.answer(
+                session,
+                user_id=user_id,
+                input="那白银呢？",
+                thread_id=first.thread_id,
+            )
+
+        assert second.answer == "第二轮接着查白银。"
+        assert [call["name"] for call in second.tool_calls] == ["search_rag"]
+        assert second.tool_calls[0]["arguments"] == {"query": "白银 走势"}
+        assert len(llm.bound_tools) == MAX_TOOL_ROUNDS + 2
+        second_agent = llm.calls[MAX_TOOL_ROUNDS + 2]
+        expected_types: list[type] = [SystemMessage, HumanMessage]
+        for _ in range(MAX_TOOL_ROUNDS):
+            expected_types.extend([AIMessage, ToolMessage])
+        expected_types.extend([AIMessage, HumanMessage])
+        print("第二轮输入类型:", [type(item).__name__ for item in second_agent])
+        assert [type(item) for item in second_agent] == expected_types
+        tool_history = [item for item in second_agent if isinstance(item, ToolMessage)]
+        assert len(tool_history) == MAX_TOOL_ROUNDS
+        assert "黄金的长期逻辑是货币贬值与避险需求。" in "\n".join(
+            item.content for item in tool_history
+        )
+        assert second_agent[-1].content == "那白银呢？"
+    finally:
+        await engine.dispose()
+
+
+def test_chat_tool_messages_persist_across_turns() -> None:
+    """校验 ToolMessage 随 checkpoint 进入下一轮对话，且轮次上限按本轮独立计算。"""
+    asyncio.run(_history_tool_flow())
 
 
 def test_tools_schema_exposes_only_query() -> None:
@@ -753,11 +836,20 @@ async def _api_flow() -> None:
                     SystemMessage,
                     HumanMessage,
                     AIMessage,
+                    ToolMessage,
+                    ToolMessage,
+                    ToolMessage,
+                    AIMessage,
                     HumanMessage,
                 ]
                 assert second_turn_agent[1].content == "现在还能买黄金吗？"
-                assert second_turn_agent[2].content == "黄金长期看多，但别追高，分批来。"
-                assert second_turn_agent[3].content == "那白银呢？"
+                assert isinstance(second_turn_agent[2], AIMessage)
+                assert len(second_turn_agent[2].tool_calls) == 3
+                assert [item.tool_call_id for item in second_turn_agent[3:6]] == [
+                    call["id"] for call in second_turn_agent[2].tool_calls
+                ]
+                assert second_turn_agent[6].content == "黄金长期看多，但别追高，分批来。"
+                assert second_turn_agent[7].content == "那白银呢？"
 
                 resp = await client.post(
                     "/api/v1/chat",
