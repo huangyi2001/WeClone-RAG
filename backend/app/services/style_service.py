@@ -13,11 +13,13 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from langchain_core.language_models import BaseChatModel
+
 from app.agents.blogger_style import StylePromptGenerator, StylePromptScorer
 from app.agents.prompts.blogger_style import StyleSourceArticle
 from app.config import Configuration, get_configuration
+from app.core.chat_model import create_chat_model
 from app.core.exceptions import NotFoundError
-from app.core.llm import LLMClient
 from app.models import Article, BloggerStyle
 from app.services.article_service import ArticleService
 
@@ -33,19 +35,40 @@ class StyleService:
         self,
         *,
         settings: Configuration | None = None,
-        llm: LLMClient | None = None,
+        llm: BaseChatModel | None = None,
         generator: StylePromptGenerator | None = None,
         scorer: StylePromptScorer | None = None,
         articles: ArticleService | None = None,
         article_limit: int = DEFAULT_ARTICLE_LIMIT,
     ) -> None:
-        """装配配置、两个助手与文章服务，可注入替身便于测试。"""
+        """装配配置、两个助手与文章服务，对话模型延迟到需要生成时创建。"""
         self.settings = settings or get_configuration()
-        self.llm = llm or LLMClient(self.settings)
-        self.generator = generator or StylePromptGenerator(self.llm)
-        self.scorer = scorer or StylePromptScorer(self.llm)
+        self._llm = llm
+        self._generator = generator
+        self._scorer = scorer
         self.articles = articles or ArticleService(settings=self.settings)
         self.article_limit = max(1, article_limit)
+
+    @property
+    def llm(self) -> BaseChatModel:
+        """返回注入的聊天模型，未注入时按配置创建 ChatOpenAI。"""
+        if self._llm is None:
+            self._llm = create_chat_model(self.settings)
+        return self._llm
+
+    @property
+    def generator(self) -> StylePromptGenerator:
+        """返回生成助手，未注入时绑定当前聊天模型创建。"""
+        if self._generator is None:
+            self._generator = StylePromptGenerator(self.llm)
+        return self._generator
+
+    @property
+    def scorer(self) -> StylePromptScorer:
+        """返回评分助手，未注入时绑定当前聊天模型创建。"""
+        if self._scorer is None:
+            self._scorer = StylePromptScorer(self.llm)
+        return self._scorer
 
     async def get_prompt(self, session: AsyncSession, account: str) -> str:
         """对话前获取公众号博主的风格提示词，缓存优先，未命中自动生成。"""

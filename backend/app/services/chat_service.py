@@ -7,12 +7,14 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from langchain_core.language_models import BaseChatModel
+
 from app.agents.chat_assistant import ChatPlan, QueryPlanner, StyleImitator
 from app.agents.graph import get_chat_graph
 from app.agents.state import ChatContext
 from app.config import Configuration, get_configuration
+from app.core.chat_model import LLMError, create_chat_model
 from app.core.exceptions import AppError, BadRequestError
-from app.core.llm import LLMClient, LLMError
 from app.core.web_search import WebSearcher, YuanbaoSearchClient
 from app.services.article_service import ArticleService
 from app.services.rag_service import RagService
@@ -45,7 +47,7 @@ class ChatService:
         self,
         *,
         settings: Configuration | None = None,
-        llm: LLMClient | None = None,
+        llm: BaseChatModel | None = None,
         style_service: StyleService | None = None,
         article_service: ArticleService | None = None,
         rag_service: RagService | None = None,
@@ -57,19 +59,40 @@ class ChatService:
         article_limit: int = DEFAULT_ARTICLE_LIMIT,
         web_count: int | None = None,
     ) -> None:
-        """读取配置并装配默认服务，所有依赖均可注入替身便于测试。"""
+        """读取配置并装配默认服务，对话模型与助手延迟创建便于测试注入。"""
         self.settings = settings or get_configuration()
-        self.llm = llm or LLMClient(self.settings)
-        self.style_service = style_service or StyleService(settings=self.settings, llm=self.llm)
+        self._llm = llm
+        self.style_service = style_service or StyleService(settings=self.settings, llm=llm)
         self.article_service = article_service or ArticleService(settings=self.settings)
         self.rag_service = rag_service or RagService(settings=self.settings)
         self.web_search = web_search or YuanbaoSearchClient(self.settings)
-        self.planner = planner or QueryPlanner(self.llm)
-        self.imitator = imitator or StyleImitator(self.llm)
+        self._planner = planner
+        self._imitator = imitator
         self.graph = graph or get_chat_graph()
         self.rag_top_k = max(1, rag_top_k)
         self.article_limit = max(1, article_limit)
         self.web_count = max(1, web_count or self.settings.yuanbao_search_count)
+
+    @property
+    def llm(self) -> BaseChatModel:
+        """返回注入的聊天模型，未注入时按配置创建 ChatOpenAI。"""
+        if self._llm is None:
+            self._llm = create_chat_model(self.settings)
+        return self._llm
+
+    @property
+    def planner(self) -> QueryPlanner:
+        """返回规划助手，未注入时绑定当前聊天模型创建。"""
+        if self._planner is None:
+            self._planner = QueryPlanner(self.llm)
+        return self._planner
+
+    @property
+    def imitator(self) -> StyleImitator:
+        """返回语气模仿助手，未注入时绑定当前聊天模型创建。"""
+        if self._imitator is None:
+            self._imitator = StyleImitator(self.llm)
+        return self._imitator
 
     async def answer(
         self,
@@ -86,19 +109,19 @@ class ChatService:
         if not text:
             raise BadRequestError("用户输入不能为空", code="input_required")
 
-        context = ChatContext(
-            session=session,
-            style_service=self.style_service,
-            article_service=self.article_service,
-            rag_service=self.rag_service,
-            web_search=self.web_search,
-            planner=self.planner,
-            imitator=self.imitator,
-            rag_top_k=self.rag_top_k,
-            article_limit=self.article_limit,
-            web_count=self.web_count,
-        )
         try:
+            context = ChatContext(
+                session=session,
+                style_service=self.style_service,
+                article_service=self.article_service,
+                rag_service=self.rag_service,
+                web_search=self.web_search,
+                planner=self.planner,
+                imitator=self.imitator,
+                rag_top_k=self.rag_top_k,
+                article_limit=self.article_limit,
+                web_count=self.web_count,
+            )
             state = await self.graph.ainvoke({"account": name, "input": text}, context=context)
         except LLMError as exc:
             raise AppError(f"大模型调用失败: {exc}", code="llm_error", status_code=502) from exc

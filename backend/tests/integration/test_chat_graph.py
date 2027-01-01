@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 import pytest
+from langchain_core.messages import AIMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -29,19 +30,19 @@ from app.services.style_service import StyleService
 
 
 class FakeLLM:
-    """记录消息并按队列返回文本的对话客户端替身。"""
+    """记录消息并按队列返回 AIMessage 的 LangChain 聊天模型替身。"""
 
     def __init__(self, responses: list[str]) -> None:
         """设置预设回复队列与调用记录。"""
         self.responses = list(responses)
         self.calls: list[list[dict[str, str]]] = []
 
-    async def achat(self, messages: Sequence[dict[str, str]], **kwargs: object) -> str:
-        """记录消息并弹出下一条预设回复。"""
+    async def ainvoke(self, messages: Sequence[dict[str, str]], **kwargs: object) -> AIMessage:
+        """记录消息并弹出下一条预设回复，包装为 AIMessage 返回。"""
         self.calls.append(list(messages))
         if not self.responses:
             raise AssertionError("FakeLLM 预设回复已用完")
-        return self.responses.pop(0)
+        return AIMessage(content=self.responses.pop(0))
 
 
 class FakeRagService:

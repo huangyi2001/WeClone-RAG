@@ -10,14 +10,16 @@ from pathlib import Path
 
 import httpx
 import pytest
+from langchain_core.messages import AIMessage
+from langchain_openai import ChatOpenAI
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
 from app.agents.blogger_style import StyleScore, parse_score
 from app.config import Configuration
+from app.core.chat_model import LLMError, create_chat_model, invoke_text
 from app.core.exceptions import NotFoundError
-from app.core.llm import LLMClient, LLMError
 from app.models import Article, Base, BloggerStyle
 from app.services.article_service import ArticleImportResult, ArticleService, parse_published_at
 from app.services.style_service import StyleService
@@ -44,19 +46,19 @@ SYNTHETIC_MD = """# 第一篇
 
 
 class FakeLLM:
-    """记录请求并按队列返回文本的对话客户端替身。"""
+    """记录消息并按队列返回 AIMessage 的 LangChain 聊天模型替身。"""
 
     def __init__(self, responses: list[str]) -> None:
         """设置预设回复队列与调用记录。"""
         self.responses = list(responses)
         self.calls: list[list[dict[str, str]]] = []
 
-    async def achat(self, messages: Sequence[dict[str, str]], **kwargs: object) -> str:
-        """记录消息并弹出下一条预设回复。"""
+    async def ainvoke(self, messages: Sequence[dict[str, str]], **kwargs: object) -> AIMessage:
+        """记录消息并弹出下一条预设回复，包装为 AIMessage 返回。"""
         self.calls.append(list(messages))
         if not self.responses:
             raise AssertionError("FakeLLM 预设回复已用完")
-        return self.responses.pop(0)
+        return AIMessage(content=self.responses.pop(0))
 
 
 class _FailingArticleService(ArticleService):
@@ -178,11 +180,14 @@ def test_parse_published_at() -> None:
 
 
 def test_parse_score_formats() -> None:
-    """校验评分助手返回的 JSON、代码围栏与兜底文本解析。"""
+    """校验 JsonOutputParser 对评分 JSON、代码围栏、字符串分数的解析与异常文本处理。"""
     assert parse_score('{"score": 86, "reason": "细节具体"}') == StyleScore(86, "细节具体")
     assert parse_score('```json\n{"score": 90, "reason": "完整"}\n```').score == 90
-    assert parse_score('评审结果：{"score": 0, "reason": "空"}').score == 0
-    assert parse_score("综合评分：75分，细节尚可").score == 75
+    assert parse_score('{"score": "0", "reason": "空"}').score == 0
+    with pytest.raises(LLMError):
+        parse_score('评审结果：{"score": 0, "reason": "空"}')
+    with pytest.raises(LLMError):
+        parse_score("综合评分：75分，细节尚可")
     with pytest.raises(LLMError):
         parse_score("无法给出评分")
     with pytest.raises(LLMError):
@@ -190,15 +195,27 @@ def test_parse_score_formats() -> None:
 
 
 async def _llm_flow() -> None:
-    """校验 LLMClient 请求构造、鉴权失败不重试与缺密钥报错。"""
+    """校验 ChatOpenAI 按配置创建、请求地址与鉴权头、文本提取及缺密钥提示。"""
     seen: list[httpx.Request] = []
 
     def ok_handler(request: httpx.Request) -> httpx.Response:
-        """记录请求并返回合法对话响应。"""
+        """记录请求并返回 OpenAI 兼容对话响应。"""
         seen.append(request)
         return httpx.Response(
             200,
-            json={"choices": [{"message": {"role": "assistant", "content": "你好"}}]},
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "hy4-flash",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "你好"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
         )
 
     settings = Configuration(
@@ -206,9 +223,27 @@ async def _llm_flow() -> None:
         llm_base_url="https://example.test/v1",
         llm_model="hy4-flash",
         llm_temperature=0.2,
+        max_retries=0,
     )
-    client = LLMClient(settings, transport=httpx.MockTransport(ok_handler))
-    content = await client.achat([{"role": "user", "content": "hi"}])
+    model = create_chat_model(settings)
+    assert model.model_name == "hy4-flash"
+    assert model.openai_api_base == "https://example.test/v1"
+    assert model.temperature == 0.2
+    assert model.openai_api_key.get_secret_value() == "sk-test"
+
+    async_client = httpx.AsyncClient(transport=httpx.MockTransport(ok_handler))
+    try:
+        mock_model = ChatOpenAI(
+            model="hy4-flash",
+            base_url="https://example.test/v1",
+            api_key="sk-test",
+            temperature=0.2,
+            max_retries=0,
+            http_async_client=async_client,
+        )
+        content = await invoke_text(mock_model, [{"role": "user", "content": "hi"}])
+    finally:
+        await async_client.aclose()
     assert content == "你好"
     payload = json.loads(seen[0].content)
     assert seen[0].url.path == "/v1/chat/completions"
@@ -216,26 +251,32 @@ async def _llm_flow() -> None:
     assert payload["messages"] == [{"role": "user", "content": "hi"}]
     assert seen[0].headers["authorization"] == "Bearer sk-test"
 
-    failures: list[int] = []
-
     def auth_handler(request: httpx.Request) -> httpx.Response:
-        """记录调用并返回 401 鉴权错误。"""
-        failures.append(1)
-        return httpx.Response(401, json={"error": {"message_zh": "API Key 不存在"}})
+        """返回 401 鉴权错误，验证错误提示包含 LLM_API_KEY。"""
+        return httpx.Response(401, json={"error": {"message": "invalid api key"}})
 
-    bad = LLMClient(settings, transport=httpx.MockTransport(auth_handler))
-    with pytest.raises(LLMError) as err:
-        await bad.achat([{"role": "user", "content": "x"}])
+    async_auth = httpx.AsyncClient(transport=httpx.MockTransport(auth_handler))
+    try:
+        bad_model = ChatOpenAI(
+            model="hy4-flash",
+            base_url="https://example.test/v1",
+            api_key="sk-bad",
+            max_retries=0,
+            http_async_client=async_auth,
+        )
+        with pytest.raises(LLMError) as err:
+            await invoke_text(bad_model, [{"role": "user", "content": "x"}])
+    finally:
+        await async_auth.aclose()
     print("401 错误:", err.value)
-    assert "LLM_API_KEY" in str(err.value) and len(failures) == 1
+    assert "LLM_API_KEY" in str(err.value)
 
-    no_key = LLMClient(Configuration(llm_api_key=""))
     with pytest.raises(LLMError, match="LLM_API_KEY"):
-        await no_key.achat([{"role": "user", "content": "x"}])
+        create_chat_model(Configuration(llm_api_key=""))
 
 
-def test_llm_client_request_and_auth_error() -> None:
-    """校验对话客户端请求体、鉴权错误提示与未配置密钥报错。"""
+def test_chat_openai_creation_and_request() -> None:
+    """校验 ChatOpenAI 配置映射、请求构造、鉴权错误提示与未配置密钥报错。"""
     asyncio.run(_llm_flow())
 
 

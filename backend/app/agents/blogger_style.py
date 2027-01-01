@@ -6,19 +6,23 @@
 
 from __future__ import annotations
 
-import json
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+
+from langchain_core.exceptions import OutputParserException
+from langchain_core.language_models import BaseChatModel
+from langchain_core.output_parsers import JsonOutputParser
 
 from app.agents.prompts.blogger_style import (
     StyleSourceArticle,
     build_generator_messages,
     build_scorer_messages,
 )
-from app.core.llm import LLMClient, LLMError
+from app.core.chat_model import LLMError, invoke_text
 
-__all__ = ["StylePromptGenerator", "StylePromptScorer", "StyleScore"]
+__all__ = ["StylePromptGenerator", "StylePromptScorer", "StyleScore", "parse_score"]
+
+_JSON_PARSER = JsonOutputParser()
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,14 +36,14 @@ class StyleScore:
 class StylePromptGenerator:
     """生成助手：根据公众号文章撰写详细的对话风格提示词。"""
 
-    def __init__(self, llm: LLMClient) -> None:
-        """保存对话客户端。"""
+    def __init__(self, llm: BaseChatModel) -> None:
+        """保存 LangChain 聊天模型对象。"""
         self.llm = llm
 
     async def generate(self, account: str, articles: Sequence[StyleSourceArticle]) -> str:
         """调用大模型生成风格提示词正文，空结果抛错。"""
         messages = build_generator_messages(account, articles)
-        content = await self.llm.achat(messages)
+        content = await invoke_text(self.llm, messages)
         prompt = content.strip()
         if not prompt:
             raise LLMError("风格提示词生成结果为空")
@@ -49,50 +53,27 @@ class StylePromptGenerator:
 class StylePromptScorer:
     """评分助手：对生成的风格提示词按 100 分制打分。"""
 
-    def __init__(self, llm: LLMClient) -> None:
-        """保存对话客户端。"""
+    def __init__(self, llm: BaseChatModel) -> None:
+        """保存 LangChain 聊天模型对象。"""
         self.llm = llm
 
     async def score(self, account: str, prompt: str) -> StyleScore:
         """调用大模型给提示词打分，解析 JSON 结果并校验分数范围。"""
-        content = await self.llm.achat(build_scorer_messages(account, prompt))
+        content = await invoke_text(self.llm, build_scorer_messages(account, prompt))
         return parse_score(content)
 
 
 def parse_score(content: str) -> StyleScore:
-    """解析评分助手返回的文本，提取 0-100 的整数分数与理由。"""
+    """用 LangChain 的 JsonOutputParser 解析评分文本，校验 0-100 的整数分数与理由。"""
     text = content.strip()
-    if text.startswith("```"):
-        lines = text.splitlines()
-        if lines and lines[0].strip().startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip().startswith("```"):
-            lines = lines[:-1]
-        text = "\n".join(lines).strip()
-
-    data: object = None
     try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        matched = re.search(r"\{.*\}", text, flags=re.DOTALL)
-        if matched is not None:
-            try:
-                data = json.loads(matched.group(0))
-            except json.JSONDecodeError:
-                data = None
-
-    if isinstance(data, dict) and "score" in data:
-        raw_score = data.get("score")
-        reason = str(data.get("reason") or "").strip()
-    else:
-        matched = re.search(r"(?:score|分数|评分)\s*[\"']?\s*[:：]?\s*(\d{1,3})", text, re.IGNORECASE)
-        if matched is None:
-            matched = re.search(r"(\d{1,3})\s*分", text)
-        if matched is None:
-            raise LLMError(f"评分助手返回格式无法解析: {content[:200]}")
-        raw_score = matched.group(1)
-        reason = text[:200]
-
+        data = _JSON_PARSER.parse(text)
+    except OutputParserException as exc:
+        raise LLMError(f"评分助手返回格式无法解析: {content[:200]}") from exc
+    if not isinstance(data, dict) or "score" not in data:
+        raise LLMError(f"评分助手返回缺少 score 字段: {content[:200]}")
+    raw_score = data.get("score")
+    reason = str(data.get("reason") or "").strip()
     score = _coerce_score(raw_score)
     if score is None or not 0 <= score <= 100:
         raise LLMError(f"评分助手返回的分数不合法: {raw_score!r}")

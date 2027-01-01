@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
-import json
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from langchain_core.exceptions import OutputParserException
+from langchain_core.language_models import BaseChatModel
+from langchain_core.output_parsers import JsonOutputParser
+
 from app.agents.prompts.chat import build_imitator_messages, build_planner_messages
-from app.core.llm import LLMClient, LLMError
+from app.core.chat_model import LLMError, invoke_text
 
 __all__ = ["ChatPlan", "QueryPlanner", "StyleImitator", "fallback_plan", "parse_plan"]
+
+_JSON_PARSER = JsonOutputParser()
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,21 +56,21 @@ class ChatPlan:
 class QueryPlanner:
     """规划助手：根据公众号与用户输入判断是否需要 RAG、文章全文或外网搜索。"""
 
-    def __init__(self, llm: LLMClient) -> None:
-        """保存对话客户端。"""
+    def __init__(self, llm: BaseChatModel) -> None:
+        """保存 LangChain 聊天模型对象。"""
         self.llm = llm
 
     async def plan(self, user_input: str, account: str) -> ChatPlan:
         """调用大模型生成检索规划，返回解析后的三项决策。"""
-        content = await self.llm.achat(build_planner_messages(account, user_input))
+        content = await invoke_text(self.llm, build_planner_messages(account, user_input))
         return parse_plan(content, user_input)
 
 
 class StyleImitator:
     """语气模仿助手：按博主风格提示词整合用户问题与参考资料生成回答。"""
 
-    def __init__(self, llm: LLMClient) -> None:
-        """保存对话客户端。"""
+    def __init__(self, llm: BaseChatModel) -> None:
+        """保存 LangChain 聊天模型对象。"""
         self.llm = llm
 
     async def answer(
@@ -88,7 +92,7 @@ class StyleImitator:
             articles=articles,
             web_results=web_results,
         )
-        content = await self.llm.achat(messages)
+        content = await invoke_text(self.llm, messages)
         reply = content.strip()
         if not reply:
             raise LLMError("模仿助手回复结果为空")
@@ -96,10 +100,13 @@ class StyleImitator:
 
 
 def parse_plan(content: str, user_input: str) -> ChatPlan:
-    """解析规划助手返回的 JSON，失败时回退为只用 RAG 检索用户输入。"""
-    text = _strip_code_fence(content)
-    data = _load_json_object(text)
-    if data is None:
+    """用 LangChain 的 JsonOutputParser 解析规划结果，失败时回退为只用 RAG。"""
+    text = content.strip()
+    try:
+        data = _JSON_PARSER.parse(text)
+    except OutputParserException:
+        return fallback_plan(user_input)
+    if not isinstance(data, dict):
         return fallback_plan(user_input)
     use_rag = _coerce_bool(data.get("use_rag"))
     use_articles = _coerce_bool(data.get("use_articles"))
@@ -120,34 +127,6 @@ def parse_plan(content: str, user_input: str) -> ChatPlan:
 def fallback_plan(user_input: str) -> ChatPlan:
     """规划结果无法解析时的兜底方案：用用户输入做一次 RAG 检索。"""
     return ChatPlan(use_rag=True, rag_query=user_input.strip())
-
-
-def _strip_code_fence(content: str) -> str:
-    """去掉 Markdown 代码围栏，返回内部文本。"""
-    text = content.strip()
-    if not text.startswith("```"):
-        return text
-    lines = text.splitlines()
-    if lines and lines[0].strip().startswith("```"):
-        lines = lines[1:]
-    if lines and lines[-1].strip().startswith("```"):
-        lines = lines[:-1]
-    return "\n".join(lines).strip()
-
-
-def _load_json_object(text: str) -> dict[str, Any] | None:
-    """从文本中解析 JSON 对象，失败时尝试提取第一个花括号块。"""
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        matched = re.search(r"\{.*\}", text, flags=re.DOTALL)
-        if matched is None:
-            return None
-        try:
-            data = json.loads(matched.group(0))
-        except json.JSONDecodeError:
-            return None
-    return data if isinstance(data, dict) else None
 
 
 def _coerce_bool(value: object) -> bool:
