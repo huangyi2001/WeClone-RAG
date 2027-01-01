@@ -6,6 +6,7 @@ refresh token 采用轮换机制：每次刷新都吊销旧 jti 并签发新的�
 
 from __future__ import annotations
 
+import secrets
 from datetime import datetime, timezone
 
 from sqlalchemy import or_, select
@@ -13,11 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_configuration
 from app.core import security
-from app.core.exceptions import ConflictError, ForbiddenError, UnauthorizedError
+from app.core.exceptions import BadRequestError, ConflictError, ForbiddenError, UnauthorizedError
 from app.models import RefreshToken, User
 from app.schemas.auth import TokenResponse
 
 __all__ = ["login", "logout", "refresh_tokens", "register_user"]
+
+MAX_USERNAME_LENGTH = 32
 
 
 async def _get_user_by_username(session: AsyncSession, username: str) -> User | None:
@@ -95,11 +98,35 @@ async def register_user(
     return user
 
 
-async def login(session: AsyncSession, *, account: str, password: str) -> TokenResponse:
-    """校验账号密码并签发令牌，同时记录最后登录时间。"""
-    user = await _get_user_by_account(session, account.strip())
-    if user is None or not security.verify_password(password, user.hashed_password):
-        raise UnauthorizedError("账号或密码错误", code="invalid_credentials")
+async def login(
+    session: AsyncSession,
+    *,
+    account: str,
+    password: str | None = None,
+) -> TokenResponse:
+    """校验账号密码并签发令牌；不传密码时免密登录，用户名不存在则用随机密码创建用户。"""
+    username = account.strip()
+    if not username:
+        raise BadRequestError("用户名不能为空", code="username_required")
+    if len(username) > MAX_USERNAME_LENGTH:
+        raise BadRequestError(
+            f"用户名长度不能超过 {MAX_USERNAME_LENGTH} 个字符",
+            code="username_too_long",
+        )
+
+    user = await _get_user_by_account(session, username)
+    if password:
+        if user is None or not security.verify_password(password, user.hashed_password):
+            raise UnauthorizedError("账号或密码错误", code="invalid_credentials")
+    elif user is None:
+        user = User(
+            username=username,
+            email=None,
+            hashed_password=security.hash_password(secrets.token_urlsafe(24)),
+            nickname=None,
+        )
+        session.add(user)
+        await session.flush()
     if not user.is_active:
         raise ForbiddenError("账号已被禁用", code="user_disabled")
 

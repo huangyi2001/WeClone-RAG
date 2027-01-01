@@ -51,8 +51,10 @@ async def load_style_node(state: ChatState, runtime: Runtime[ChatContext]) -> di
     context = runtime.context
     account = state["account"]
     logger.info("load_style | 获取博主「{}」风格提示词", account)
+    await context.emit("status", stage="load_style", message="正在加载博主对话风格…")
     prompt = await context.style_service.get_prompt(context.session, account)
     logger.info("load_style | 风格提示词就绪（{} 字）", len(prompt))
+    await context.emit("status", stage="style_ready", message="博主对话风格已就绪")
     return {"style_prompt": prompt}
 
 
@@ -77,10 +79,17 @@ async def agent_node(state: ChatState, runtime: Runtime[ChatContext]) -> dict[st
     model: Runnable[Any, Any] = context.llm
     if _tool_rounds(history) < MAX_TOOL_ROUNDS:
         model = model.bind_tools(CHAT_TOOLS)
+    await context.emit("status", stage="thinking", message="正在思考…")
     response = await invoke_message(model, messages)
     if isinstance(response, AIMessage) and response.tool_calls:
         names = ", ".join(call["name"] for call in response.tool_calls)
         logger.info("agent | 第 {} 轮调用工具：{}", _tool_rounds(history) + 1, names)
+        await context.emit(
+            "status",
+            stage="tool_call",
+            message="正在调用工具补充资料…",
+            tools=[call["name"] for call in response.tool_calls],
+        )
     else:
         logger.info("agent | 模型给出最终回答")
     return {"messages": [response]}

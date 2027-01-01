@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -12,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.chat_assistant import ConversationNamer
 from app.agents.graph import build_chat_graph
-from app.agents.state import ChatContext, ToolTrace
+from app.agents.state import ChatContext, EventCallback, ToolTrace
 from app.config import Configuration, get_configuration
 from app.core.chat_model import LLMError, create_chat_model
 from app.core.checkpoint import CheckpointerError, get_postgres_checkpointer
@@ -44,6 +45,21 @@ class ChatResult:
     articles: list[dict[str, Any]]
     web_results: list[dict[str, Any]]
     errors: list[str]
+
+    def to_dict(self) -> dict[str, Any]:
+        """转成与对话接口响应一致的字典，供流式 done 事件下发。"""
+        return {
+            "thread_id": self.thread_id,
+            "title": self.title,
+            "account": self.account,
+            "answer": self.answer,
+            "style_prompt": self.style_prompt,
+            "tool_calls": self.tool_calls,
+            "rag_hits": self.rag_hits,
+            "articles": self.articles,
+            "web_results": self.web_results,
+            "errors": self.errors,
+        }
 
 
 class ChatService:
@@ -95,7 +111,7 @@ class ChatService:
             self._namer = ConversationNamer(self.llm)
         return self._namer
 
-    async def answer(
+    async def prepare_conversation(
         self,
         session: AsyncSession,
         *,
@@ -103,8 +119,8 @@ class ChatService:
         input: str,
         account: str | None = None,
         thread_id: str | None = None,
-    ) -> ChatResult:
-        """首轮新建会话并生成标题，后续按 thread_id 续聊并复用 checkpoint 中的历史消息。"""
+    ) -> tuple[Conversation, bool]:
+        """校验输入与会话归属：首轮新建会话，续聊按 thread_id 加载并校验公众号，返回会话与是否新建。"""
         text = input.strip()
         if not text:
             raise BadRequestError("用户输入不能为空", code="input_required")
@@ -112,17 +128,26 @@ class ChatService:
         thread = (thread_id or "").strip()
         if thread:
             conversation, is_new = await self._load_conversation(session, thread, user_id, name)
-            name = conversation.account
-        else:
-            conversation, is_new = self._create_conversation(session, user_id, name)
-            name = conversation.account
+            return conversation, is_new
+        conversation, is_new = self._create_conversation(session, user_id, name)
+        return conversation, is_new
+
+    async def run_conversation(
+        self,
+        session: AsyncSession,
+        *,
+        conversation: Conversation,
+        is_new: bool,
+        text: str,
+        on_event: EventCallback | None = None,
+    ) -> ChatResult:
+        """在已有会话上执行一轮对话：跑 ReAct 图、首轮生成标题、刷新会话时间并提交事务。"""
         logger.info(
             "chat | {}会话 thread_id={}，公众号={}",
             "新建" if is_new else "续聊",
             conversation.thread_id,
-            name,
+            conversation.account,
         )
-
         trace = ToolTrace()
         context = ChatContext(
             session=session,
@@ -135,13 +160,14 @@ class ChatService:
             rag_top_k=self.rag_top_k,
             article_limit=self.article_limit,
             web_count=self.web_count,
+            on_event=on_event,
         )
-        graph = await self._resolve_graph()
+        graph = await self.resolve_graph()
         logger.info("chat | 对话图就绪，开始执行")
         config = self.settings.runnable_config(thread_id=conversation.thread_id)
         try:
             state = await graph.ainvoke(
-                {"account": name, "input": text},
+                {"account": conversation.account, "input": text},
                 config=config,
                 context=context,
             )
@@ -151,11 +177,12 @@ class ChatService:
         if is_new:
             conversation.title = await self.namer.name(text)
             logger.info("chat | 对话标题：{}", conversation.title)
+        conversation.updated_at = datetime.now(timezone.utc)
         await session.commit()
         return ChatResult(
             thread_id=conversation.thread_id,
             title=conversation.title,
-            account=name,
+            account=conversation.account,
             answer=str(state.get("answer", "")),
             style_prompt=str(state.get("style_prompt", "")),
             tool_calls=trace.call_dicts(),
@@ -164,6 +191,49 @@ class ChatService:
             web_results=trace.web_results,
             errors=trace.errors,
         )
+
+    async def answer(
+        self,
+        session: AsyncSession,
+        *,
+        user_id: uuid.UUID,
+        input: str,
+        account: str | None = None,
+        thread_id: str | None = None,
+    ) -> ChatResult:
+        """首轮新建会话并生成标题，后续按 thread_id 续聊并复用 checkpoint 中的历史消息。"""
+        conversation, is_new = await self.prepare_conversation(
+            session,
+            user_id=user_id,
+            input=input,
+            account=account,
+            thread_id=thread_id,
+        )
+        return await self.run_conversation(
+            session,
+            conversation=conversation,
+            is_new=is_new,
+            text=input.strip(),
+        )
+
+    async def delete_thread_state(self, thread_id: str) -> None:
+        """删除某个对话在 checkpointer 中的短期记忆，存储不可用时只记录警告。"""
+        try:
+            graph = await self.resolve_graph()
+        except AppError as exc:
+            logger.warning("checkpoint | 删除对话 {} 的短期记忆跳过：{}", thread_id, exc.message)
+            return
+        checkpointer = (
+            self._compiled_checkpointer
+            or getattr(graph, "checkpointer", None)
+            or self._checkpointer
+        )
+        if checkpointer is None or not hasattr(checkpointer, "adelete_thread"):
+            return
+        try:
+            await checkpointer.adelete_thread(thread_id)
+        except Exception as exc:
+            logger.warning("checkpoint | 删除对话 {} 的短期记忆失败：{}", thread_id, exc)
 
     def _create_conversation(
         self,
@@ -198,7 +268,7 @@ class ChatService:
             raise BadRequestError("公众号与当前对话不一致", code="account_mismatch")
         return conversation, False
 
-    async def _resolve_graph(self) -> Any:
+    async def resolve_graph(self) -> Any:
         """返回带 checkpoint 的编译图，按 checkpointer 实例缓存避免重复编译。"""
         if self._graph is not None:
             return self._graph

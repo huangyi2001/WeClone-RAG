@@ -7,10 +7,12 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 __all__ = [
+    "AccountListResponse",
     "ArticleRefRead",
     "ChatRequest",
     "ChatResponse",
     "RagHitRead",
+    "StreamStartResponse",
     "ToolCallRead",
     "WebResultRead",
 ]
@@ -72,6 +74,20 @@ class WebResultRead(BaseModel):
     site: str
     date: str
     passage: str
+
+
+class StreamStartResponse(BaseModel):
+    """发起流式对话的响应：流 id、会话 thread_id 与公众号。"""
+
+    stream_id: str
+    thread_id: str
+    account: str
+
+
+class AccountListResponse(BaseModel):
+    """可对话的公众号名称列表。"""
+
+    accounts: list[str] = Field(default_factory=list)
 
 
 class ChatResponse(BaseModel):

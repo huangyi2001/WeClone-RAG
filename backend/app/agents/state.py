@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Annotated, Any, TypedDict
 
@@ -16,7 +17,9 @@ from app.services.article_service import ArticleService
 from app.services.rag_service import RagService
 from app.services.style_service import StyleService
 
-__all__ = ["ChatContext", "ChatState", "ToolCallRecord", "ToolTrace"]
+__all__ = ["ChatContext", "ChatState", "EventCallback", "ToolCallRecord", "ToolTrace"]
+
+EventCallback = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 
 @dataclass(slots=True)
@@ -85,3 +88,9 @@ class ChatContext(BaseModel):
     rag_top_k: int = 5
     article_limit: int = 3
     web_count: int = 5
+    on_event: SkipValidation[EventCallback | None] = None
+
+    async def emit(self, event_type: str, **data: Any) -> None:
+        """向事件回调发送一条过程事件（供流式推送展示阶段进度），未接入时静默忽略。"""
+        if self.on_event is not None:
+            await self.on_event(event_type, data)

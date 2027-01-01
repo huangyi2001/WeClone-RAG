@@ -10,23 +10,23 @@ WeClone-RAG 是一个 Agent 对话项目：RAG 知识库 + 流式对话 + 用户
 
 - 后端：FastAPI + SQLAlchemy 2.0 async + Alembic + Pydantic v2
 - Agent：LangGraph，checkpoint 用 AsyncPostgresSaver，运行期配置走 RunnableConfig
-- 流式：Redis Streams，producer 写事件、consumer 读事件并经 SSE 下发给前端
-- 存储：PostgreSQL（业务表、checkpoint、长期记忆，驱动 asyncpg）、Redis（Stream、缓存、限流）、LanceDB（本地向量库，目录 `LANCEDB_URI`，表 `kb_chunks` 与 `memories`）
-- 鉴权：JWT（PyJWT，HS256，access + refresh），密码 bcrypt 哈希，refresh token 按 jti 落库并轮换，依赖注入 `get_current_user`
+- 流式：内存事件总线 + SSE（`StreamBroker` 协议 + `InMemoryStreamBroker`，预留替换为 Redis Streams 的扩展位），producer 写事件、consumer 读事件并经 SSE 下发给前端
+- 存储：PostgreSQL（业务表、checkpoint、长期记忆，驱动 asyncpg）、LanceDB（本地向量库，目录 `LANCEDB_URI`，表 `kb_chunks` 与 `memories`）；当前流式事件不依赖 Redis
+- 鉴权：JWT（PyJWT，HS256，access + refresh），密码 bcrypt 哈希，refresh token 按 jti 落库并轮换，依赖注入 `get_current_user`；登录免密，不传密码时按用户名自动补随机密码建号
 - 模型：腾讯云 TokenHub，OpenAI 兼容协议，base_url 统一为 `https://tokenhub.tencentmaas.com/v1`（国内站，主地址不可用时备用 `https://tokenhub.tencentmaas.cn/v1`）
   - 对话：`hy4-flash`（Hy4.1 flash，1M 上下文）
   - 向量：`kinfra-text-embedding-0.6b`（固定 1024 维），高质量检索可换 `kinfra-text-embedding-4b`（2560 维，需同步改 `EMBEDDING_DIMENSION`）
-- 前端：React + Vite + TypeScript
+- 前端：Vue 3 + Vite + TypeScript + vue-router + TDesign（`tdesign-vue-next`）+ markdown-it，SSE 由 `frontend/src/lib/stream.ts` 用 fetch + ReadableStream 手动解析
 
 ## 目录结构
 
 ```
 backend/app/
-├── api/v1/          接口层（auth / users / chat 已实现）
+├── api/v1/          接口层（auth / users / chat / conversations / accounts）
 ├── schemas/         Pydantic 请求响应模型
-├── services/        服务层，承载业务编排（含 chat_service.py 对话编排）
+├── services/        服务层，承载业务编排（chat_service 对话编排 / chat_stream_service 流式推送 / conversation_service 历史对话 / auth_service / style_service 等）
 ├── agents/          LangGraph：state / graph / tools / prompts / checkpoint；含博主风格助手 blogger_style.py、ReAct 工具 tools.py、对话命名助手 chat_assistant.py、对话图 graph.py
-├── streaming/       SSE 协议、producer、consumer
+├── streaming/       流式事件：broker.py（StreamBroker 协议与内存实现）、sse.py（事件格式与 SSE 生成器）
 ├── rag/             向量接口客户端 embedding.py 与 LanceDB 封装 vector_store.py
 ├── memory/          长期记忆抽取、存储、召回
 ├── models/          SQLAlchemy ORM（users / refresh_tokens / conversations / articles / blogger_styles）
@@ -38,7 +38,7 @@ backend/app/
 ├── config.py        Configuration 配置类
 └── main.py          FastAPI 入口
 backend/tests/       unit / integration，conftest.py 负责把 backend 加入 sys.path
-frontend/src/        pages / features(auth, chat, knowledge, memory) / lib / components / stores / hooks / types / styles
+frontend/src/        pages（LoginPage / ChatPage）/ features/chat/components（ChatSidebar / ChatMessages / ChatComposer）/ lib（http / stream / markdown）/ stores / router / types / styles
 data/                本地数据（uploads / pg / redis / lancedb），不入库
 scripts/  docs/
 ```
@@ -64,7 +64,9 @@ scripts/  docs/
 - 会话与 thread_id：`conversations` 表存 `thread_id`（主键）、`user_id`、`account`、`title`。首轮对话不传 `thread_id`，服务新建会话并生成 `thread_id`，首轮结束后由对话命名助手 `ConversationNamer` 根据第一句输入生成简短标题（失败回退截断输入）落库并返回前端；续聊传 `thread_id` 与 `input`（`account` 可省略）复用同一 checkpoint 线程并校验会话归属，标题不再重复生成。
 - 外网搜索走 `core/web_search.py` 的 `YuanbaoSearchClient`（腾讯云元宝搜索 SearchPro，APIKEY 鉴权），密钥与地址只从 `Configuration` 读取；搜索结果重组为标题、链接、来源、时间与摘要。
 - 文章全文检索用 `ArticleService.search_relevant(session, account, query, limit)`：按关键词匹配该公众号文章的标题与正文并按相关度排序，无命中时回退最近文章。
-- 流式对话：chat_service 启动后台任务跑图并写 Redis Stream，SSE 接口只负责消费转发，支持 `last_id` 断线续传与取消生成。
+- 流式对话：`ChatStreamService` 用 `POST /chat/stream` 同步准备会话后，启动后台 `asyncio.Task` 跑图并把事件写入 `StreamBroker`，SSE 接口只负责按 `last_id` 游标转发（阶段 `status`、增量 `delta`、结束 `done` / `error` / `cancelled`），支持断线续传与取消生成；当前实现为进程内 `InMemoryStreamBroker`（`OrderedDict` 限量保留事件流），切换 Redis 只需按 `StreamBroker` 协议新增实现并替换 `dependencies.get_stream_broker`。
+- 对话阶段事件：`ChatContext.emit` 在图节点与工具执行时发出 `status`（load_style / style_ready / thinking / tool_call / tool / tool_done 等），最终回答由流服务按 `chunk_size` 切片以 `delta` 推送，结束发 `done`（`ChatResult.to_dict()`）。
+- 历史对话：`ConversationService` 按 `updated_at desc` 返回当前用户的会话列表，消息历史从 checkpoint 读取（`HumanMessage` → user，无 `tool_calls` 的 `AIMessage` → assistant），删除会话同时清理 `conversations` 记录与 checkpoint 线程。
 - 所有会话、知识库、记忆查询必须带 `user_id` 条件，避免越权。
 - 运行日志统一用 loguru：`core/logging.py` 导出 `logger` 与幂等的 `setup_logging()`（CLI `main()` 与 FastAPI `create_app()` 启动时初始化，输出到 stderr，格式 `时间 | 级别 | 模块 - 消息`）；只在关键阶段打简短中文日志指明执行进度（会话准备、`load_style` / `agent` / `finalize` 节点、工具查询与返回条数、对话标题），工具异常用 `logger.warning`，不逐条打印消息内容或大段文本。
 
@@ -76,17 +78,25 @@ scripts/  docs/
 - 登出：`/auth/logout` 按 jti 吊销 refresh token（幂等，204，无效 token 也返回 204）。
 - 错误码：`invalid_credentials` 401、`not_authenticated` 401、`invalid_token` / `token_expired` / `invalid_token_type` 401、`invalid_refresh_token` 401、`user_disabled` 403、`username_exists` / `email_exists` 409。
 - 校验规则：username 2-32 位字母数字下划线；password 8-72 位（bcrypt 上限 72 字节）；email 会小写归一化；login 的 `account` 支持用户名或邮箱。
+- 免密登录：`POST /auth/login` 的 `password` 可省略，不传时按用户名查找用户，不存在则自动创建（email 为空、随机密码 bcrypt 哈希），返回同一套 access / refresh token；用户名超 32 位返回 400 `username_too_long`。
 
 ## 接口一览
 
 | 方法 | 路径 | 说明 | 成功响应 |
 |---|---|---|---|
 | POST | `/api/v1/auth/register` | 注册 | 201 `UserRead` |
-| POST | `/api/v1/auth/login` | 登录，body `{account, password}` | 200 `TokenResponse` |
+| POST | `/api/v1/auth/login` | 登录，body `{account, password?}`，不传 password 为免密登录 | 200 `TokenResponse` |
 | POST | `/api/v1/auth/refresh` | 刷新并轮换，body `{refresh_token}` | 200 `TokenResponse` |
 | POST | `/api/v1/auth/logout` | 登出吊销，body `{refresh_token}` | 204 |
 | GET | `/api/v1/users/me` | 当前登录用户，需 `Authorization: Bearer <access>` | 200 `UserRead` |
 | POST | `/api/v1/chat` | 与指定公众号博主对话，body `{account?, input, thread_id?}`，首轮不传 `thread_id`，需登录 | 200 `ChatResponse` |
+| POST | `/api/v1/chat/stream` | 发起流式对话，body 同上，同步建会话并返回 | 202 `{stream_id, thread_id, account}` |
+| GET | `/api/v1/chat/stream/{stream_id}` | SSE 订阅流事件，查询参数 `last_id` 续传，需登录且校验流归属 | `text/event-stream` |
+| POST | `/api/v1/chat/stream/{stream_id}/cancel` | 取消生成并清理首轮空会话 | 204 |
+| GET | `/api/v1/conversations` | 当前用户历史对话列表（按活跃时间倒序） | 200 `ConversationRead[]` |
+| GET | `/api/v1/conversations/{thread_id}/messages` | 某条对话的历史消息 | 200 `ChatMessageRead[]` |
+| DELETE | `/api/v1/conversations/{thread_id}` | 删除会话记录与 checkpoint 线程 | 204 |
+| GET | `/api/v1/accounts` | 可对话的公众号列表 | 200 `{accounts: string[]}` |
 
 `TokenResponse`：`{access_token, refresh_token, token_type="bearer", expires_in}`，`expires_in` 为 access token 秒数。
 

@@ -32,6 +32,7 @@ async def search_rag(query: str, runtime: ToolRuntime[ChatContext]) -> str:
     arguments: dict[str, Any] = {"query": query}
     record = context.trace.start_call("search_rag", arguments)
     logger.info("tools | search_rag 查询：{}", query)
+    await context.emit("status", stage="tool", tool="search_rag", message="正在检索知识库…")
     try:
         hits = await asyncio.to_thread(
             context.rag_service.search,
@@ -48,6 +49,13 @@ async def search_rag(query: str, runtime: ToolRuntime[ChatContext]) -> str:
     records = [hit.to_dict() for hit in hits]
     context.trace.rag_hits.extend(records)
     logger.info("tools | search_rag 返回 {} 条（每条附上下各 {} 行）", len(records), RAG_CONTEXT_LINES)
+    await context.emit(
+        "status",
+        stage="tool_done",
+        tool="search_rag",
+        message="知识库检索完成",
+        count=len(records),
+    )
     return format_rag_hits(records)
 
 
@@ -59,6 +67,7 @@ async def search_articles(query: str, runtime: ToolRuntime[ChatContext]) -> str:
     arguments: dict[str, Any] = {"query": query}
     record = context.trace.start_call("search_articles", arguments)
     logger.info("tools | search_articles 查询：{}", query)
+    await context.emit("status", stage="tool", tool="search_articles", message="正在检索公众号文章…")
     try:
         rows = await context.article_service.search_relevant(
             context.session,
@@ -77,6 +86,13 @@ async def search_articles(query: str, runtime: ToolRuntime[ChatContext]) -> str:
     ]
     context.trace.articles.extend(articles)
     logger.info("tools | search_articles 返回 {} 篇", len(rows))
+    await context.emit(
+        "status",
+        stage="tool_done",
+        tool="search_articles",
+        message="公众号文章检索完成",
+        count=len(rows),
+    )
     return format_articles(
         account=account,
         query=query,
@@ -98,6 +114,7 @@ async def search_yuanbao(query: str, runtime: ToolRuntime[ChatContext]) -> str:
     arguments: dict[str, Any] = {"query": query}
     record = context.trace.start_call("search_yuanbao", arguments)
     logger.info("tools | search_yuanbao 查询：{}", query)
+    await context.emit("status", stage="tool", tool="search_yuanbao", message="正在联网搜索…")
     try:
         results = await context.web_search.search(query, count=context.web_count)
     except Exception as exc:
@@ -109,6 +126,13 @@ async def search_yuanbao(query: str, runtime: ToolRuntime[ChatContext]) -> str:
     records = [result.to_dict() for result in results]
     context.trace.web_results.extend(records)
     logger.info("tools | search_yuanbao 返回 {} 条", len(records))
+    await context.emit(
+        "status",
+        stage="tool_done",
+        tool="search_yuanbao",
+        message="联网搜索完成",
+        count=len(records),
+    )
     return format_web_results(query=query, results=records)
 
 

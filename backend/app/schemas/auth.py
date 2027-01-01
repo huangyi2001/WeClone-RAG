@@ -26,8 +26,10 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    account: str = Field(min_length=2, max_length=255, description="用户名或邮箱")
-    password: str = Field(min_length=1, max_length=72)
+    """登录请求：account 为用户名或邮箱；不传 password 时按免密登录处理。"""
+
+    account: str = Field(min_length=1, max_length=255, description="用户名或邮箱")
+    password: str | None = Field(default=None, max_length=72, description="密码，不传则免密登录")
 
 
 class RefreshRequest(BaseModel):

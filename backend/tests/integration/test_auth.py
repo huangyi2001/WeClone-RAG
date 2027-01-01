@@ -101,3 +101,67 @@ async def _flow() -> None:
 def test_auth_flow() -> None:
     """pytest 入口，执行完整鉴权流程。"""
     asyncio.run(_flow())
+
+
+async def _passwordless_flow() -> None:
+    """校验免密登录：仅用户名自动创建用户（随机密码）、已有用户免密通过、密码错误仍拒绝。"""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=StaticPool)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def override_get_db():
+        """用测试会话工厂替换接口层 get_db 依赖。"""
+        async with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            first = await client.post("/api/v1/auth/login", json={"account": "新朋友"})
+            assert first.status_code == 200, first.text
+            tokens = first.json()
+            headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+            me = await client.get("/api/v1/users/me", headers=headers)
+            assert me.status_code == 200 and me.json()["username"] == "新朋友"
+            user_id = me.json()["id"]
+
+            again = await client.post("/api/v1/auth/login", json={"account": "新朋友"})
+            assert again.status_code == 200
+            headers = {"Authorization": f"Bearer {again.json()['access_token']}"}
+            me_again = await client.get("/api/v1/users/me", headers=headers)
+            assert me_again.json()["id"] == user_id
+
+            await client.post(
+                "/api/v1/auth/register",
+                json={"username": "alice", "email": "alice@example.com", "password": PASSWORD},
+            )
+            old = await client.post("/api/v1/auth/login", json={"account": "alice"})
+            assert old.status_code == 200
+            wrong = await client.post(
+                "/api/v1/auth/login", json={"account": "alice", "password": "wrong-pass"}
+            )
+            assert wrong.status_code == 401 and wrong.json()["code"] == "invalid_credentials"
+
+            too_long = await client.post("/api/v1/auth/login", json={"account": "x" * 33})
+            assert too_long.status_code == 400 and too_long.json()["code"] == "username_too_long"
+            empty = await client.post("/api/v1/auth/login", json={"account": ""})
+            assert empty.status_code == 422
+
+        async with factory() as session:
+            guest = (
+                await session.execute(select(User).where(User.username == "新朋友"))
+            ).scalar_one()
+            assert guest.email is None
+            assert guest.hashed_password.startswith("$2")
+            assert PASSWORD not in guest.hashed_password
+            assert guest.last_login_at is not None
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+def test_passwordless_login() -> None:
+    """pytest 入口，执行免密登录流程。"""
+    asyncio.run(_passwordless_flow())
