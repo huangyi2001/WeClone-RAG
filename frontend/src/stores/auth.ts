@@ -5,10 +5,11 @@ import {
   fetchMe,
   getAccessToken,
   getRefreshToken,
-  loginWithUsername,
+  loginWithDevice,
   logoutRequest,
   setTokens,
 } from '@/lib/http'
+import { getDeviceId } from '@/lib/device'
 import type { UserInfo } from '@/types/chat'
 
 export const authState = reactive<{
@@ -19,8 +20,8 @@ export const authState = reactive<{
   user: null,
 })
 
-export async function login(username: string): Promise<void> {
-  const tokens = await loginWithUsername(username.trim())
+export async function login(): Promise<void> {
+  const tokens = await loginWithDevice(getDeviceId())
   setTokens(tokens.access_token, tokens.refresh_token)
   authState.accessToken = tokens.access_token
   authState.user = await fetchMe()

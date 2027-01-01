@@ -19,6 +19,7 @@ class User(Base, TimestampMixin):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     username: Mapped[str] = mapped_column(String(32), unique=True, index=True)
     email: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, default=None)
+    device_id: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, default=None)
     hashed_password: Mapped[str] = mapped_column(String(128))
     nickname: Mapped[str | None] = mapped_column(String(64), default=None)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())

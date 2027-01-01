@@ -38,7 +38,7 @@ backend/app/
 ├── config.py        Configuration 配置类
 └── main.py          FastAPI 入口
 backend/tests/       unit / integration，conftest.py 负责把 backend 加入 sys.path
-frontend/src/        pages（LoginPage / ChatPage）/ features/chat/components（ChatSidebar / ChatMessages / ChatComposer / FeedbackDialog）/ components（ThemeToggle）/ lib（http / stream / markdown）/ stores（auth / theme）/ router / types / styles
+frontend/src/        pages（LoginPage / ChatPage）/ features/chat/components（ChatSidebar / ChatMessages / ChatComposer / FeedbackDialog）/ components（ThemeToggle）/ lib（http / stream / markdown / device）/ stores（auth / theme）/ router / types / styles
 data/                本地数据（uploads / pg / redis / lancedb），不入库
 scripts/  docs/
 ```
@@ -75,20 +75,21 @@ scripts/  docs/
 
 ## 鉴权设计
 
-- 表：`users`（id UUID、username、email、hashed_password、nickname、is_active、is_superuser、last_login_at、时间戳）、`refresh_tokens`（jti 唯一、user_id 外键级联删除、expires_at、revoked_at）。
+- 表：`users`（id UUID、username、email、device_id、hashed_password、nickname、is_active、is_superuser、last_login_at、时间戳）、`refresh_tokens`（jti 唯一、user_id 外键级联删除、expires_at、revoked_at）。
 - 令牌：access / refresh 均为 HS256 JWT，payload 为 `sub`（用户 ID）、`jti`、`type`、`iat`、`exp`。
 - 刷新轮换：`/auth/refresh` 校验 jti 未吊销后吊销旧记录并签发新的一对 token；重放旧 refresh 返回 401 `invalid_refresh_token`。
 - 登出：`/auth/logout` 按 jti 吊销 refresh token（幂等，204，无效 token 也返回 204）。
 - 错误码：`invalid_credentials` 401、`not_authenticated` 401、`invalid_token` / `token_expired` / `invalid_token_type` 401、`invalid_refresh_token` 401、`user_disabled` 403、`username_exists` / `email_exists` 409。
 - 校验规则：username 2-32 位字母数字下划线；password 8-72 位（bcrypt 上限 72 字节）；email 会小写归一化；login 的 `account` 支持用户名或邮箱。
 - 免密登录：`POST /auth/login` 的 `password` 可省略，不传时按用户名查找用户，不存在则自动创建（email 为空、随机密码 bcrypt 哈希），返回同一套 access / refresh token；用户名超 32 位返回 400 `username_too_long`。
+- 设备登录（免费测试阶段）：`POST /auth/login` 仅传 `device_id`（8-64 位）时，按 `users.device_id` 唯一键查找已绑定用户，不存在则创建虚拟账号（用户名 `guest_` + 8 位随机十六进制，email 为空、随机密码 bcrypt 哈希）并绑定该设备；同一设备再次登录复用同一账号，不同设备互相隔离。同时传 `account` 时仍按账号登录。响应不返回 `device_id`。前端 `lib/device.ts` 用 `localStorage` 持久化 `crypto.randomUUID()` 生成设备 ID，登录页无输入框，一键即可进入。
 
 ## 接口一览
 
 | 方法 | 路径 | 说明 | 成功响应 |
 |---|---|---|---|
 | POST | `/api/v1/auth/register` | 注册 | 201 `UserRead` |
-| POST | `/api/v1/auth/login` | 登录，body `{account, password?}`，不传 password 为免密登录 | 200 `TokenResponse` |
+| POST | `/api/v1/auth/login` | 登录，body `{account?, password?, device_id?}`，仅传 device_id 按设备自动创建/复用虚拟账号，不传 password 为免密登录 | 200 `TokenResponse` |
 | POST | `/api/v1/auth/refresh` | 刷新并轮换，body `{refresh_token}` | 200 `TokenResponse` |
 | POST | `/api/v1/auth/logout` | 登出吊销，body `{refresh_token}` | 204 |
 | GET | `/api/v1/users/me` | 当前登录用户，需 `Authorization: Bearer <access>` | 200 `UserRead` |

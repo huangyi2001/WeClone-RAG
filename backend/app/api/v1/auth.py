@@ -44,9 +44,12 @@ async def login(
     payload: LoginRequest,
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> TokenResponse:
-    """校验账号密码并签发令牌对。"""
+    """按设备标识自动登录（无账号时创建虚拟账号），或按账号密码 / 免密登录。"""
     return await auth_service.login(
-        session, account=payload.account, password=payload.password
+        session,
+        account=payload.account,
+        password=payload.password,
+        device_id=payload.device_id,
     )
 
 

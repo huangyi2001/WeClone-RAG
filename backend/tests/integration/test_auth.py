@@ -165,3 +165,79 @@ async def _passwordless_flow() -> None:
 def test_passwordless_login() -> None:
     """pytest 入口，执行免密登录流程。"""
     asyncio.run(_passwordless_flow())
+
+
+async def _device_login_flow() -> None:
+    """校验设备登录：首次自动创建虚拟账号、同设备复用、不同设备隔离与参数校验。"""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=StaticPool)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def override_get_db():
+        """用测试会话工厂替换接口层 get_db 依赖。"""
+        async with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            device_id = "8f14e45f-ceea-467a-9c1d-2b3c4d5e6f70"
+            first = await client.post("/api/v1/auth/login", json={"device_id": device_id})
+            assert first.status_code == 200, first.text
+            headers = {"Authorization": f"Bearer {first.json()['access_token']}"}
+            me = await client.get("/api/v1/users/me", headers=headers)
+            assert me.status_code == 200
+            profile = me.json()
+            assert profile["username"].startswith("guest_")
+            assert len(profile["username"]) <= 32
+            assert profile["email"] is None
+            assert "device_id" not in profile
+            user_id = profile["id"]
+
+            again = await client.post("/api/v1/auth/login", json={"device_id": device_id})
+            assert again.status_code == 200
+            headers = {"Authorization": f"Bearer {again.json()['access_token']}"}
+            me_again = await client.get("/api/v1/users/me", headers=headers)
+            assert me_again.json()["id"] == user_id
+            assert me_again.json()["username"] == profile["username"]
+
+            other = await client.post(
+                "/api/v1/auth/login", json={"device_id": "11111111-2222-4333-8444-555555555555"}
+            )
+            assert other.status_code == 200
+            other_headers = {"Authorization": f"Bearer {other.json()['access_token']}"}
+            other_me = await client.get("/api/v1/users/me", headers=other_headers)
+            assert other_me.json()["id"] != user_id
+            assert other_me.json()["username"] != profile["username"]
+
+            too_short = await client.post("/api/v1/auth/login", json={"device_id": "short"})
+            assert too_short.status_code == 422
+            neither = await client.post("/api/v1/auth/login", json={})
+            assert neither.status_code == 400 and neither.json()["code"] == "username_required"
+
+            named = await client.post(
+                "/api/v1/auth/login", json={"account": "named-user", "device_id": device_id}
+            )
+            assert named.status_code == 200
+            named_headers = {"Authorization": f"Bearer {named.json()['access_token']}"}
+            named_me = await client.get("/api/v1/users/me", headers=named_headers)
+            assert named_me.json()["username"] == "named-user"
+
+        async with factory() as session:
+            guest = (
+                await session.execute(select(User).where(User.device_id == device_id))
+            ).scalar_one()
+            assert guest.username == profile["username"]
+            assert guest.email is None
+            assert guest.hashed_password.startswith("$2")
+            assert guest.last_login_at is not None
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+def test_device_login() -> None:
+    """pytest 入口，执行设备绑定虚拟账号登录流程。"""
+    asyncio.run(_device_login_flow())

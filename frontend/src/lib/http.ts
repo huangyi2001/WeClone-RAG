@@ -151,10 +151,10 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   return (await res.json()) as T
 }
 
-export async function loginWithUsername(username: string): Promise<TokenResponse> {
+export async function loginWithDevice(deviceId: string): Promise<TokenResponse> {
   return request<TokenResponse>('/api/v1/auth/login', {
     method: 'POST',
-    body: { account: username },
+    body: { device_id: deviceId },
     auth: false,
   })
 }

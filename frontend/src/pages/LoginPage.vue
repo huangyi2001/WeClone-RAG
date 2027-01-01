@@ -8,17 +8,15 @@ import { ApiError } from '@/lib/http'
 import { login } from '@/stores/auth'
 
 const router = useRouter()
-const username = ref('')
 const loading = ref(false)
 
-async function handleSubmit(): Promise<void> {
-  const name = username.value.trim()
-  if (!name || loading.value) {
+async function handleStart(): Promise<void> {
+  if (loading.value) {
     return
   }
   loading.value = true
   try {
-    await login(name)
+    await login()
     await router.replace({ name: 'chat' })
   } catch (error) {
     const message = error instanceof ApiError ? error.message : '登录失败，请稍后重试'
@@ -56,26 +54,13 @@ async function handleSubmit(): Promise<void> {
           </svg>
         </div>
         <h1 class="brand-title">WeClone-RAG</h1>
-        <p class="brand-subtitle">输入用户名，像和博主本人一样对话</p>
+        <p class="brand-subtitle">免费测试中，一键开始与博主对话</p>
       </div>
-      <form class="login-form" @submit.prevent="handleSubmit">
-        <input
-          v-model="username"
-          class="login-input"
-          type="text"
-          name="username"
-          maxlength="32"
-          autocomplete="username"
-          autofocus
-          placeholder="请输入用户名"
-          :disabled="loading"
-        />
-        <button class="login-submit" type="submit" :disabled="loading || !username.trim()">
-          <span v-if="loading" class="login-spinner"></span>
-          <span>{{ loading ? '正在进入…' : '开始对话' }}</span>
-        </button>
-      </form>
-      <p class="login-hint">无需密码，首次输入的用户名会自动创建账号</p>
+      <button class="login-submit login-start" type="button" :disabled="loading" @click="handleStart">
+        <span v-if="loading" class="login-spinner"></span>
+        <span>{{ loading ? '正在进入…' : '立即开始使用' }}</span>
+      </button>
+      <p class="login-hint">自动为你创建匿名账号并绑定当前设备，下次打开无需重新登录</p>
     </div>
   </div>
 </template>
@@ -167,34 +152,8 @@ async function handleSubmit(): Promise<void> {
   color: var(--wc-text-secondary);
 }
 
-.login-form {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+.login-start {
   width: 100%;
-}
-
-.login-input {
-  width: 100%;
-  height: 56px;
-  padding: 0 20px;
-  border: 1.5px solid var(--wc-composer-border);
-  border-radius: 18px;
-  outline: none;
-  background: var(--wc-surface);
-  color: var(--wc-text);
-  font-size: 16px;
-  box-shadow: var(--wc-shadow-composer);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
-}
-
-.login-input::placeholder {
-  color: var(--wc-placeholder);
-}
-
-.login-input:focus {
-  border-color: var(--wc-input-focus-border);
-  box-shadow: var(--wc-shadow-composer-focus);
 }
 
 .login-submit {
