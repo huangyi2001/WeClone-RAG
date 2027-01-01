@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,7 +15,7 @@ from pathlib import Path
 from app.config import Configuration, get_configuration
 from app.rag.embedding import EmbeddingClient
 from app.rag.vector_store import LanceVectorStore, VectorRecord
-from app.utils import MarkdownChunker
+from app.utils import MarkdownChunker, iter_markdown_files, move_to_success, resolve_success_dir
 
 __all__ = ["DirectoryIngestResult", "IngestResult", "IngestService"]
 
@@ -77,18 +76,8 @@ class IngestService:
         root = Path(directory).expanduser().resolve()
         if not root.is_dir():
             raise NotADirectoryError(f"目录不存在: {root}")
-        done_dir = self._resolve_success_dir(root, success_dir)
-        files: list[Path] = []
-        for path in sorted(root.rglob("*")):
-            if not path.is_file() or path.suffix.lower() != ".md":
-                continue
-            resolved = path.resolve()
-            if resolved == done_dir or done_dir in resolved.parents:
-                continue
-            if any(part.startswith(".") for part in resolved.relative_to(root).parts):
-                continue
-            files.append(resolved)
-        return files
+        done_dir = resolve_success_dir(root, success_dir)
+        return iter_markdown_files(root, exclude_dirs=[done_dir])
 
     def ingest_markdown(
         self,
@@ -160,7 +149,7 @@ class IngestService:
         root = Path(directory).expanduser().resolve()
         if not root.is_dir():
             raise NotADirectoryError(f"目录不存在: {root}")
-        done_dir = self._resolve_success_dir(root, success_dir)
+        done_dir = resolve_success_dir(root, success_dir)
         files = self.list_markdown_files(root, success_dir=done_dir)
 
         succeeded = 0
@@ -178,9 +167,7 @@ class IngestService:
 
             try:
                 result = self.ingest_markdown(path, progress=forward_progress)
-                target = done_dir / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(path), str(target))
+                move_to_success(path, root, done_dir)
             except Exception as exc:
                 failed.append((str(relative), f"{type(exc).__name__}: {exc}"))
                 continue
@@ -197,13 +184,6 @@ class IngestService:
             table=self.store.table_name,
             total=self.store.count(),
         )
-
-    @staticmethod
-    def _resolve_success_dir(root: Path, success_dir: str | Path | None) -> Path:
-        """解析 success 目录，默认是输入目录下的 success 子目录。"""
-        if success_dir is None:
-            return (root / "success").resolve()
-        return Path(success_dir).expanduser().resolve()
 
 
 def _chunk_id(source: str, index: int) -> str:

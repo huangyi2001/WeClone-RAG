@@ -25,16 +25,16 @@ backend/app/
 ├── api/v1/          接口层（auth / users 已实现）
 ├── schemas/         Pydantic 请求响应模型
 ├── services/        服务层，承载业务编排
-├── agents/          LangGraph：state / graph / nodes / tools / prompts / checkpoint
+├── agents/          LangGraph：state / graph / nodes / tools / prompts / checkpoint；含博主风格助手 blogger_style.py
 ├── streaming/       SSE 协议、producer、consumer
 ├── rag/             向量接口客户端 embedding.py 与 LanceDB 封装 vector_store.py
 ├── memory/          长期记忆抽取、存储、召回
-├── models/          SQLAlchemy ORM
-├── core/            基础设施：security / db / exceptions（redis / llm / rate_limit 待建）
+├── models/          SQLAlchemy ORM（users / refresh_tokens / articles / blogger_styles）
+├── core/            基础设施：security / db / llm / exceptions（redis / rate_limit 待建）
 ├── workers/         后台任务：ingest_worker / memory_worker
-├── utils/           辅助模块（当前含 MarkdownChunker）
+├── utils/           辅助模块：Markdown 解析、文件扫描与 success 目录处理
 ├── dependencies.py  get_db / get_current_user
-├── cli/             命令行工具，每个子命令一个文件（ingest / rag_query / stats / optimize / help）
+├── cli/             命令行工具，每个子命令一个文件（ingest / ingest_articles / init_db / rag_query / stats / optimize / help）
 ├── config.py        Configuration 配置类
 └── main.py          FastAPI 入口
 backend/tests/       unit / integration，conftest.py 负责把 backend 加入 sys.path
@@ -51,6 +51,9 @@ scripts/  docs/
 - checkpoint 与长期记忆分开存储，不混用；checkpoint 的 `thread_id` 取 `conversation_id`。
 - 长期记忆在对话结束后由 memory_service 异步抽取，下一轮对话召回注入，不参与 RAG 引用展示。
 - RAG 与长期记忆共用 LanceDB，但分表：`kb_chunks`、`memories`。
+- 文章表 `articles` 存公众号单篇文章全文（account / title / author / published_at / content / source），`(account, title, published_at)` 唯一，支持按公众号与标题查询；博主风格表 `blogger_styles` 每个公众号一条，存风格提示词、0-100 分评分与生成依据的文章数。
+- 对话指定公众号博主时，`StyleService.get_prompt(session, account)` 先查 `blogger_styles`，命中直接复用；未命中取该公众号最近 20 篇 `articles`，由生成助手写详细提示词、评分助手打分（满分 100），结果与分数一起落库。提示词模板在 `agents/prompts/blogger_style.py`，两个助手在 `agents/blogger_style.py`。
+- 大模型对话调用统一走 `core/llm.py` 的 `LLMClient`（OpenAI 兼容 `/chat/completions`），密钥只从 `Configuration` 读取。
 - 流式对话：chat_service 启动后台任务跑图并写 Redis Stream，SSE 接口只负责消费转发，支持 `last_id` 断线续传与取消生成。
 - 所有会话、知识库、记忆查询必须带 `user_id` 条件，避免越权。
 

@@ -1,0 +1,124 @@
+"""博主对话风格提示词服务：缓存命中直接复用，未命中则调大模型生成并评分后落库。
+
+对话指定公众号博主时调用 ``get_prompt(session, account)``：先查 blogger_styles 表，
+没有记录就取该公众号最近 20 篇文章交给生成助手写提示词，再由评分助手打分（满分 100），
+生成结果与分数一并写入 blogger_styles。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.blogger_style import StylePromptGenerator, StylePromptScorer
+from app.agents.prompts.blogger_style import StyleSourceArticle
+from app.config import Configuration, get_configuration
+from app.core.exceptions import NotFoundError
+from app.core.llm import LLMClient
+from app.models import Article, BloggerStyle
+from app.services.article_service import ArticleService
+
+__all__ = ["StyleService"]
+
+DEFAULT_ARTICLE_LIMIT = 20
+
+
+class StyleService:
+    """公众号博主风格提示词：按需生成、评分并缓存。"""
+
+    def __init__(
+        self,
+        *,
+        settings: Configuration | None = None,
+        llm: LLMClient | None = None,
+        generator: StylePromptGenerator | None = None,
+        scorer: StylePromptScorer | None = None,
+        articles: ArticleService | None = None,
+        article_limit: int = DEFAULT_ARTICLE_LIMIT,
+    ) -> None:
+        """装配配置、两个助手与文章服务，可注入替身便于测试。"""
+        self.settings = settings or get_configuration()
+        self.llm = llm or LLMClient(self.settings)
+        self.generator = generator or StylePromptGenerator(self.llm)
+        self.scorer = scorer or StylePromptScorer(self.llm)
+        self.articles = articles or ArticleService(settings=self.settings)
+        self.article_limit = max(1, article_limit)
+
+    async def get_prompt(self, session: AsyncSession, account: str) -> str:
+        """对话前获取公众号博主的风格提示词，缓存优先，未命中自动生成。"""
+        return (await self.get_or_generate(session, account)).prompt
+
+    async def get_or_generate(
+        self,
+        session: AsyncSession,
+        account: str,
+        *,
+        refresh: bool = False,
+    ) -> BloggerStyle:
+        """返回某公众号的风格提示词记录，没有记录或 refresh 为真时重新生成。"""
+        name = account.strip()
+        if not name:
+            raise ValueError("公众号名称不能为空")
+
+        existing = await self._get_style(session, name)
+        if existing is not None and not refresh:
+            return existing
+
+        recent = await self.articles.list_recent(session, name, limit=self.article_limit)
+        if not recent:
+            raise NotFoundError(
+                f"文章表中没有公众号「{name}」的文章，无法生成风格提示词",
+                code="articles_not_found",
+            )
+
+        prompt = await self.generator.generate(name, _to_sources(recent))
+        evaluation = await self.scorer.score(name, prompt)
+
+        if existing is not None:
+            record = existing
+            record.prompt = prompt
+            record.score = evaluation.score
+            record.score_reason = evaluation.reason
+            record.article_count = len(recent)
+            record.model = self.settings.llm_model
+        else:
+            record = BloggerStyle(
+                account=name,
+                prompt=prompt,
+                score=evaluation.score,
+                score_reason=evaluation.reason,
+                article_count=len(recent),
+                model=self.settings.llm_model,
+            )
+            session.add(record)
+        await session.commit()
+        await session.refresh(record)
+        return record
+
+    @staticmethod
+    async def _get_style(session: AsyncSession, account: str) -> BloggerStyle | None:
+        """按公众号名称查询已缓存的风格提示词记录。"""
+        stmt = select(BloggerStyle).where(BloggerStyle.account == account)
+        return (await session.execute(stmt)).scalars().first()
+
+
+def _to_sources(articles: Sequence[Article]) -> list[StyleSourceArticle]:
+    """把文章表记录转换成提示词模板使用的文章结构。"""
+    return [
+        StyleSourceArticle(
+            title=article.title,
+            time=_format_time(article.published_at),
+            content=article.content,
+        )
+        for article in articles
+    ]
+
+
+def _format_time(value: datetime | None) -> str:
+    """把发布时间格式化成 YYYY-MM-DD HH:MM，空值返回空字符串。"""
+    if value is None:
+        return ""
+    return value.strftime("%Y-%m-%d %H:%M")

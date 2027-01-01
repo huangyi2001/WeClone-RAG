@@ -1,0 +1,352 @@
+"""文章表导入查询与博主风格提示词生成流程测试（SQLite 内存库 + 替身 LLM）。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Sequence
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+from app.agents.blogger_style import StyleScore, parse_score
+from app.config import Configuration
+from app.core.exceptions import NotFoundError
+from app.core.llm import LLMClient, LLMError
+from app.models import Article, Base, BloggerStyle
+from app.services.article_service import ArticleImportResult, ArticleService, parse_published_at
+from app.services.style_service import StyleService
+
+SYNTHETIC_MD = """# 第一篇
+*原创 金不换 金渐成 2022年11月05日 21:42*
+第一段正文
+第二段正文
+
+---
+> 评论甲
+> 评论乙
+---
+# 第二篇
+*天玑 金渐成 2024-10-22 21:12*
+只有一段正文
+# 第三篇
+*金渐成 2025-10-02 07:27*
+第三篇正文
+# 其他篇
+*原创 甲 其他号 2025-01-01 10:00*
+其他公众号正文
+"""
+
+
+class FakeLLM:
+    """记录请求并按队列返回文本的对话客户端替身。"""
+
+    def __init__(self, responses: list[str]) -> None:
+        """设置预设回复队列与调用记录。"""
+        self.responses = list(responses)
+        self.calls: list[list[dict[str, str]]] = []
+
+    async def achat(self, messages: Sequence[dict[str, str]], **kwargs: object) -> str:
+        """记录消息并弹出下一条预设回复。"""
+        self.calls.append(list(messages))
+        if not self.responses:
+            raise AssertionError("FakeLLM 预设回复已用完")
+        return self.responses.pop(0)
+
+
+class _FailingArticleService(ArticleService):
+    """导入 bad.md 时抛错，用于验证失败文件保留且不影响其他文件。"""
+
+    async def import_markdown(
+        self,
+        session: AsyncSession,
+        md_path: str | Path,
+        *,
+        source: str | None = None,
+    ) -> ArticleImportResult:
+        """对 bad.md 模拟解析失败，其余文件正常导入。"""
+        if Path(md_path).name == "bad.md":
+            raise RuntimeError("模拟解析失败")
+        return await super().import_markdown(session, md_path, source=source)
+
+
+def _write(path: Path, content: str) -> Path:
+    """把 Markdown 内容写入指定路径并返回路径。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+async def _create_factory() -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
+    """创建内存 SQLite 引擎并初始化数据表，返回引擎与会话工厂。"""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=StaticPool)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def _article_flow(tmp_path: Path) -> None:
+    """跑通 Markdown 文章导入、按公众号与标题查询、重复导入覆盖。"""
+    engine, factory = await _create_factory()
+    try:
+        service = ArticleService()
+        md = _write(tmp_path / "合集.md", SYNTHETIC_MD)
+        async with factory() as session:
+            result = await service.import_markdown(session, md)
+            print("单文件导入:", result)
+            assert result.source == "合集.md"
+            assert result.parsed == 4 and result.inserted == 4 and result.removed == 0
+            assert result.total == 4
+
+            rows = await service.search(session, account="金渐成")
+            assert [row.title for row in rows] == ["第三篇", "第二篇", "第一篇"]
+            by_title = await service.search(session, title="第二")
+            assert [row.title for row in by_title] == ["第二篇"]
+
+            first = next(row for row in rows if row.title == "第一篇")
+            print("第一篇:", first.account, first.author, first.published_at, repr(first.content))
+            assert first.account == "金渐成" and first.author == "金不换"
+            assert first.content == "第一段正文\n第二段正文"
+            assert "评论" not in first.content
+            assert first.published_at is not None
+            assert first.published_at.strftime("%Y-%m-%d %H:%M") == "2022-11-05 21:42"
+
+            recent = await service.list_recent(session, "金渐成", limit=2)
+            assert [row.title for row in recent] == ["第三篇", "第二篇"]
+            assert await service.count(session) == 4
+            assert await service.count(session, account="其他号") == 1
+
+            again = await service.import_markdown(session, md)
+            print("重复导入:", again)
+            assert again.removed == 4 and again.inserted == 4 and again.total == 4
+            assert await service.count(session) == 4
+    finally:
+        await engine.dispose()
+
+
+def test_article_import_and_queries(tmp_path: Path) -> None:
+    """校验文章导入结果、公众号与标题查询、最近文章排序及重复导入幂等。"""
+    asyncio.run(_article_flow(tmp_path))
+
+
+async def _directory_flow(tmp_path: Path) -> None:
+    """跑通目录导入移动 success、失败保留与重跑跳过。"""
+    engine, factory = await _create_factory()
+    try:
+        docs = tmp_path / "docs"
+        _write(docs / "good.md", SYNTHETIC_MD)
+        _write(docs / "sub" / "bad.md", SYNTHETIC_MD)
+        service = _FailingArticleService()
+        result = await service.import_directory(
+            docs,
+            session_factory=factory,
+            on_file_start=lambda path, index, total: print(f"[{index}/{total}] {path.name}"),
+        )
+        print("目录导入:", result)
+        assert result.files_found == 2 and result.files_succeeded == 1
+        assert len(result.failed) == 1 and result.failed[0][0] == "sub/bad.md"
+        assert (docs / "success_articles" / "good.md").is_file()
+        assert not (docs / "good.md").exists()
+        assert (docs / "sub" / "bad.md").is_file()
+
+        rerun = await ArticleService().import_directory(docs, session_factory=factory)
+        print("重跑目录:", rerun)
+        assert rerun.files_found == 1 and rerun.failed == []
+        assert (docs / "success_articles" / "sub" / "bad.md").is_file()
+
+        final = await ArticleService().import_directory(docs, session_factory=factory)
+        assert final.files_found == 0
+    finally:
+        await engine.dispose()
+
+
+def test_directory_import_moves_and_keeps_failed(tmp_path: Path) -> None:
+    """校验目录导入的成功移动、失败保留与断点续跑。"""
+    asyncio.run(_directory_flow(tmp_path))
+
+
+def test_parse_published_at() -> None:
+    """校验发布时间解析与非法值处理。"""
+    parsed = parse_published_at("2026-01-02 08:05")
+    assert parsed is not None and parsed.strftime("%Y-%m-%d %H:%M") == "2026-01-02 08:05"
+    assert parse_published_at("") is None and parse_published_at("2026/01/02") is None
+
+
+def test_parse_score_formats() -> None:
+    """校验评分助手返回的 JSON、代码围栏与兜底文本解析。"""
+    assert parse_score('{"score": 86, "reason": "细节具体"}') == StyleScore(86, "细节具体")
+    assert parse_score('```json\n{"score": 90, "reason": "完整"}\n```').score == 90
+    assert parse_score('评审结果：{"score": 0, "reason": "空"}').score == 0
+    assert parse_score("综合评分：75分，细节尚可").score == 75
+    with pytest.raises(LLMError):
+        parse_score("无法给出评分")
+    with pytest.raises(LLMError):
+        parse_score('{"score": 120, "reason": "超范围"}')
+
+
+async def _llm_flow() -> None:
+    """校验 LLMClient 请求构造、鉴权失败不重试与缺密钥报错。"""
+    seen: list[httpx.Request] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        """记录请求并返回合法对话响应。"""
+        seen.append(request)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "你好"}}]},
+        )
+
+    settings = Configuration(
+        llm_api_key="sk-test",
+        llm_base_url="https://example.test/v1",
+        llm_model="hy4-flash",
+        llm_temperature=0.2,
+    )
+    client = LLMClient(settings, transport=httpx.MockTransport(ok_handler))
+    content = await client.achat([{"role": "user", "content": "hi"}])
+    assert content == "你好"
+    payload = json.loads(seen[0].content)
+    assert seen[0].url.path == "/v1/chat/completions"
+    assert payload["model"] == "hy4-flash" and payload["temperature"] == 0.2
+    assert payload["messages"] == [{"role": "user", "content": "hi"}]
+    assert seen[0].headers["authorization"] == "Bearer sk-test"
+
+    failures: list[int] = []
+
+    def auth_handler(request: httpx.Request) -> httpx.Response:
+        """记录调用并返回 401 鉴权错误。"""
+        failures.append(1)
+        return httpx.Response(401, json={"error": {"message_zh": "API Key 不存在"}})
+
+    bad = LLMClient(settings, transport=httpx.MockTransport(auth_handler))
+    with pytest.raises(LLMError) as err:
+        await bad.achat([{"role": "user", "content": "x"}])
+    print("401 错误:", err.value)
+    assert "LLM_API_KEY" in str(err.value) and len(failures) == 1
+
+    no_key = LLMClient(Configuration(llm_api_key=""))
+    with pytest.raises(LLMError, match="LLM_API_KEY"):
+        await no_key.achat([{"role": "user", "content": "x"}])
+
+
+def test_llm_client_request_and_auth_error() -> None:
+    """校验对话客户端请求体、鉴权错误提示与未配置密钥报错。"""
+    asyncio.run(_llm_flow())
+
+
+async def _seed_articles(factory: async_sessionmaker[AsyncSession]) -> None:
+    """写入两个公众号的文章，供风格提示词生成测试使用。"""
+    base = datetime(2026, 1, 1, 8, 0, tzinfo=timezone.utc)
+    async with factory() as session:
+        for index in range(1, 26):
+            session.add(
+                Article(
+                    account="金渐成",
+                    title=f"T{index:02d}",
+                    author="金不换",
+                    published_at=base + timedelta(days=index - 1),
+                    content=f"第 {index} 篇正文内容",
+                    source="seed.md",
+                )
+            )
+        for index in range(1, 3):
+            session.add(
+                Article(
+                    account="其他号",
+                    title=f"O{index:02d}",
+                    author="甲",
+                    published_at=base + timedelta(days=index - 1),
+                    content=f"其他号第 {index} 篇正文",
+                    source="seed.md",
+                )
+            )
+        await session.commit()
+
+
+async def _style_flow() -> None:
+    """校验风格提示词命中缓存、未命中生成打分落库、刷新与异常路径。"""
+    engine, factory = await _create_factory()
+    try:
+        await _seed_articles(factory)
+        fake = FakeLLM(
+            [
+                "你是公众号「金渐成」的模仿助手，语气冷静克制。",
+                '```json\n{"score": 88, "reason": "语气还原准确"}\n```',
+            ]
+        )
+        settings = Configuration(llm_model="hy4-flash")
+        service = StyleService(settings=settings, llm=fake)
+
+        async with factory() as session:
+            with pytest.raises(ValueError):
+                await service.get_prompt(session, "   ")
+
+            prompt = await service.get_prompt(session, "金渐成")
+            print("生成提示词:", prompt)
+            assert prompt == "你是公众号「金渐成」的模仿助手，语气冷静克制。"
+            assert len(fake.calls) == 2
+
+            generator_messages = fake.calls[0]
+            assert generator_messages[0]["role"] == "system"
+            generator_text = generator_messages[1]["content"]
+            print("生成助手文章条数标记: 文章 20 ->", "## 文章 20" in generator_text)
+            assert "## 文章 20" in generator_text and "## 文章 21" not in generator_text
+            assert "T25" in generator_text and "T06" in generator_text
+            assert "T05" not in generator_text and "T01" not in generator_text
+            assert "其他号" not in generator_text and "O01" not in generator_text
+
+            scorer_messages = fake.calls[1]
+            assert "打分" in scorer_messages[0]["content"]
+            assert prompt in scorer_messages[1]["content"]
+
+            record = (
+                await session.execute(select(BloggerStyle).where(BloggerStyle.account == "金渐成"))
+            ).scalar_one()
+            print("落库记录:", record.score, record.article_count, record.model, record.score_reason)
+            assert record.prompt == prompt
+            assert record.score == 88 and record.score_reason == "语气还原准确"
+            assert record.article_count == 20 and record.model == "hy4-flash"
+
+            cached = await service.get_prompt(session, "金渐成")
+            assert cached == prompt and len(fake.calls) == 2
+            total = await session.scalar(select(func.count()).select_from(BloggerStyle))
+            assert total == 1
+
+            fake.responses.extend(
+                ["更新后的风格提示词", '{"score": 92, "reason": "更详细具体"}']
+            )
+            refreshed = await service.get_or_generate(session, "金渐成", refresh=True)
+            assert refreshed.prompt == "更新后的风格提示词" and refreshed.score == 92
+            assert len(fake.calls) == 4
+            total = await session.scalar(select(func.count()).select_from(BloggerStyle))
+            assert total == 1
+
+            calls_before = len(fake.calls)
+            with pytest.raises(NotFoundError) as err:
+                await service.get_or_generate(session, "不存在的号")
+            print("无文章错误:", err.value.code, err.value.message)
+            assert err.value.code == "articles_not_found"
+            assert len(fake.calls) == calls_before
+
+            broken = StyleService(
+                settings=settings,
+                llm=FakeLLM(["一份待评分提示词", "这里没有可解析的评分"]),
+            )
+            with pytest.raises(LLMError):
+                await broken.get_or_generate(session, "其他号")
+            other_count = await session.scalar(
+                select(func.count()).select_from(BloggerStyle).where(BloggerStyle.account == "其他号")
+            )
+            assert other_count == 0
+    finally:
+        await engine.dispose()
+
+
+def test_style_service_generate_score_and_cache() -> None:
+    """校验风格提示词生成、评分落库、缓存复用、刷新与错误处理。"""
+    asyncio.run(_style_flow())

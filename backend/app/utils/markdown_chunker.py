@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
-__all__ = ["Chunk", "ChunkMetadata", "MarkdownChunker"]
+__all__ = ["Article", "Chunk", "ChunkMetadata", "MarkdownChunker"]
 
 _AUTHOR_LINE_RE = re.compile(
     r"^\*\s*(?:原创\s+)?(?P<names>[^*]+?)\s+"
@@ -62,6 +62,27 @@ class Chunk:
         return {"metadata": self.metadata.to_dict(), "chunk": self.chunk}
 
 
+@dataclass(frozen=True, slots=True)
+class Article:
+    """一篇完整文章：标题、公众号、作者、发布时间与正文全文。"""
+
+    title: str
+    account: str
+    author: str
+    time: str
+    content: str
+
+    def to_dict(self) -> dict[str, str]:
+        """转成可直接序列化或打印的字典。"""
+        return {
+            "title": self.title,
+            "account": self.account,
+            "author": self.author,
+            "time": self.time,
+            "content": self.content,
+        }
+
+
 class MarkdownChunker:
     """传入 Markdown 文件路径，按「一行一个 chunk」切出向量化数据。
 
@@ -93,6 +114,30 @@ class MarkdownChunker:
                     continue
                 yield Chunk(metadata=metadata, chunk=text)
 
+    def articles(self) -> list[Article]:
+        """返回全部完整文章（按原文顺序）。"""
+        return list(self.iter_articles())
+
+    def iter_articles(self) -> Iterator[Article]:
+        """流式产出完整文章，正文不含标题行、作者行、分隔线与评论区。"""
+        for title, block in self._iter_articles():
+            author, account, published_at = self._parse_header(block)
+            lines: list[str] = []
+            for line in block:
+                text = line.strip()
+                if text.startswith("---"):
+                    break
+                if not text or text.startswith(">") or _AUTHOR_LINE_RE.match(text):
+                    continue
+                lines.append(text)
+            yield Article(
+                title=title,
+                account=account,
+                author=author,
+                time=published_at,
+                content="\n".join(lines),
+            )
+
     def _iter_articles(self) -> Iterator[tuple[str, list[str]]]:
         """按 `# 标题` 把文件切成若干篇文章，返回 (标题, 正文行列表)。"""
         title: str | None = None
@@ -113,7 +158,14 @@ class MarkdownChunker:
     @staticmethod
     def _build_metadata(title: str, block: list[str]) -> ChunkMetadata:
         """从文章块中解析作者行，组装该篇的 metadata。"""
+        author, _account, published_at = MarkdownChunker._parse_header(block)
+        return ChunkMetadata(title=title, author=author, time=published_at)
+
+    @staticmethod
+    def _parse_header(block: list[str]) -> tuple[str, str, str]:
+        """从文章块解析作者行，返回 (作者, 公众号, 发布时间)。"""
         author = ""
+        account = ""
         published_at = ""
         for line in block:
             matched = _AUTHOR_LINE_RE.match(line.strip())
@@ -124,4 +176,4 @@ class MarkdownChunker:
             author = " ".join(names[:-1]) or account
             published_at = _normalize_time(matched["date"], matched["clock"])
             break
-        return ChunkMetadata(title=title, author=author, time=published_at)
+        return author, account, published_at
