@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
 __all__ = [
     "IMITATOR_SYSTEM_PROMPT",
@@ -65,14 +65,12 @@ def build_planner_messages(
     account: str,
     user_input: str,
     history: Sequence[BaseMessage] = (),
-) -> list[dict[str, str]]:
-    """组装规划助手的消息：system 提示词 + 历史对话 + 公众号名称与当前输入。"""
-    messages: list[dict[str, str]] = [
-        {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
-    ]
+) -> list[BaseMessage]:
+    """组装规划助手的消息：SystemMessage 提示词 + 历史对话 + HumanMessage 当前输入。"""
+    messages: list[BaseMessage] = [SystemMessage(content=PLANNER_SYSTEM_PROMPT)]
     messages.extend(_history_messages(history))
     user_content = f"公众号：{account}\n用户输入：{user_input}"
-    messages.append({"role": "user", "content": user_content})
+    messages.append(HumanMessage(content=user_content))
     return messages
 
 
@@ -85,8 +83,8 @@ def build_imitator_messages(
     articles: Sequence[dict[str, Any]] = (),
     web_results: Sequence[dict[str, Any]] = (),
     history: Sequence[BaseMessage] = (),
-) -> list[dict[str, str]]:
-    """组装语气模仿助手的消息：博主风格 + 历史对话 + 用户问题 + 三路参考资料。"""
+) -> list[BaseMessage]:
+    """组装语气模仿助手的消息：SystemMessage 风格 + 历史对话 + HumanMessage 问题与资料。"""
     system_content = (
         f"{IMITATOR_SYSTEM_PROMPT}\n\n"
         f"【公众号】{account}\n\n"
@@ -96,43 +94,33 @@ def build_imitator_messages(
         f"【用户问题】\n{user_input.strip()}",
         "【参考资料】\n" + _format_references(rag_hits, articles, web_results),
     ]
-    messages: list[dict[str, str]] = [
-        {"role": "system", "content": system_content},
-    ]
+    messages: list[BaseMessage] = [SystemMessage(content=system_content)]
     messages.extend(_history_messages(history))
-    messages.append({"role": "user", "content": "\n\n".join(sections)})
+    messages.append(HumanMessage(content="\n\n".join(sections)))
     return messages
 
 
-def build_title_messages(user_input: str) -> list[dict[str, str]]:
-    """组装对话命名助手的消息：只根据第一句用户输入生成简短标题。"""
+def build_title_messages(user_input: str) -> list[BaseMessage]:
+    """组装对话命名助手的消息：SystemMessage 提示词 + HumanMessage 第一句输入。"""
     return [
-        {"role": "system", "content": TITLE_SYSTEM_PROMPT},
-        {"role": "user", "content": f"用户的第一句提问：{user_input}"},
+        SystemMessage(content=TITLE_SYSTEM_PROMPT),
+        HumanMessage(content=f"用户的第一句提问：{user_input}"),
     ]
 
 
-def _history_messages(history: Sequence[BaseMessage]) -> list[dict[str, str]]:
-    """把 checkpoint 中保存的历史消息转成对话消息列表，截取最近若干条并截断过长内容。"""
-    converted: list[dict[str, str]] = []
+def _history_messages(history: Sequence[BaseMessage]) -> list[BaseMessage]:
+    """把 checkpoint 中的历史消息复制为 HumanMessage / AIMessage，截取最近若干条并截断过长内容。"""
+    converted: list[BaseMessage] = []
     for message in history:
-        role = _history_role(message)
-        if role is None:
-            continue
         text = _message_text(message).strip()
         if not text:
             continue
-        converted.append({"role": role, "content": _truncate(text, MAX_HISTORY_CHARS)})
+        content = _truncate(text, MAX_HISTORY_CHARS)
+        if isinstance(message, HumanMessage):
+            converted.append(HumanMessage(content=content))
+        elif isinstance(message, AIMessage):
+            converted.append(AIMessage(content=content))
     return converted[-MAX_HISTORY_MESSAGES:]
-
-
-def _history_role(message: BaseMessage) -> str | None:
-    """把 LangChain 消息类型映射为对话角色，只保留用户与助手发言。"""
-    if isinstance(message, HumanMessage):
-        return "user"
-    if isinstance(message, AIMessage):
-        return "assistant"
-    return None
 
 
 def _message_text(message: BaseMessage) -> str:

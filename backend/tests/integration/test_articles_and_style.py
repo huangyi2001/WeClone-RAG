@@ -10,7 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
@@ -51,10 +51,10 @@ class FakeLLM:
     def __init__(self, responses: list[str]) -> None:
         """设置预设回复队列与调用记录。"""
         self.responses = list(responses)
-        self.calls: list[list[dict[str, str]]] = []
+        self.calls: list[list[BaseMessage]] = []
 
-    async def ainvoke(self, messages: Sequence[dict[str, str]], **kwargs: object) -> AIMessage:
-        """记录消息并弹出下一条预设回复，包装为 AIMessage 返回。"""
+    async def ainvoke(self, messages: Sequence[BaseMessage], **kwargs: object) -> AIMessage:
+        """记录 LangChain 消息并弹出下一条预设回复，包装为 AIMessage 返回。"""
         self.calls.append(list(messages))
         if not self.responses:
             raise AssertionError("FakeLLM 预设回复已用完")
@@ -241,7 +241,7 @@ async def _llm_flow() -> None:
             max_retries=0,
             http_async_client=async_client,
         )
-        content = await invoke_text(mock_model, [{"role": "user", "content": "hi"}])
+        content = await invoke_text(mock_model, [HumanMessage(content="hi")])
     finally:
         await async_client.aclose()
     assert content == "你好"
@@ -265,7 +265,7 @@ async def _llm_flow() -> None:
             http_async_client=async_auth,
         )
         with pytest.raises(LLMError) as err:
-            await invoke_text(bad_model, [{"role": "user", "content": "x"}])
+            await invoke_text(bad_model, [HumanMessage(content="x")])
     finally:
         await async_auth.aclose()
     print("401 错误:", err.value)
@@ -333,8 +333,9 @@ async def _style_flow() -> None:
             assert len(fake.calls) == 2
 
             generator_messages = fake.calls[0]
-            assert generator_messages[0]["role"] == "system"
-            generator_text = generator_messages[1]["content"]
+            assert isinstance(generator_messages[0], SystemMessage)
+            assert isinstance(generator_messages[1], HumanMessage)
+            generator_text = generator_messages[1].content
             print("生成助手文章条数标记: 文章 20 ->", "## 文章 20" in generator_text)
             assert "## 文章 20" in generator_text and "## 文章 21" not in generator_text
             assert "T25" in generator_text and "T06" in generator_text
@@ -342,8 +343,10 @@ async def _style_flow() -> None:
             assert "其他号" not in generator_text and "O01" not in generator_text
 
             scorer_messages = fake.calls[1]
-            assert "打分" in scorer_messages[0]["content"]
-            assert prompt in scorer_messages[1]["content"]
+            assert isinstance(scorer_messages[0], SystemMessage)
+            assert isinstance(scorer_messages[1], HumanMessage)
+            assert "打分" in scorer_messages[0].content
+            assert prompt in scorer_messages[1].content
 
             record = (
                 await session.execute(select(BloggerStyle).where(BloggerStyle.account == "金渐成"))

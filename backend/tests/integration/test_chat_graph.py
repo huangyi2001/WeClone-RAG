@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -48,10 +48,10 @@ class FakeLLM:
     def __init__(self, responses: list[str]) -> None:
         """设置预设回复队列与调用记录。"""
         self.responses = list(responses)
-        self.calls: list[list[dict[str, str]]] = []
+        self.calls: list[list[BaseMessage]] = []
 
-    async def ainvoke(self, messages: Sequence[dict[str, str]], **kwargs: object) -> AIMessage:
-        """记录消息并弹出下一条预设回复，包装为 AIMessage 返回。"""
+    async def ainvoke(self, messages: Sequence[BaseMessage], **kwargs: object) -> AIMessage:
+        """记录 LangChain 消息并弹出下一条预设回复，包装为 AIMessage 返回。"""
         self.calls.append(list(messages))
         if not self.responses:
             raise AssertionError("FakeLLM 预设回复已用完")
@@ -345,10 +345,12 @@ async def _parallel_flow() -> None:
 
         assert len(llm.calls) == 3
         planner_messages, imitator_messages, title_messages = llm.calls
-        assert "前置规划器" in planner_messages[0]["content"]
-        assert "现在还能买黄金吗？" in planner_messages[1]["content"]
-        system_text = imitator_messages[0]["content"]
-        user_text = imitator_messages[-1]["content"]
+        assert [type(item) for item in planner_messages] == [SystemMessage, HumanMessage]
+        assert "前置规划器" in planner_messages[0].content
+        assert "现在还能买黄金吗？" in planner_messages[1].content
+        assert [type(item) for item in imitator_messages] == [SystemMessage, HumanMessage]
+        system_text = imitator_messages[0].content
+        user_text = imitator_messages[-1].content
         print("模仿助手用户消息长度:", len(user_text))
         assert "你是金渐成" in system_text
         assert "现在还能买黄金吗？" in user_text
@@ -358,8 +360,9 @@ async def _parallel_flow() -> None:
         assert "### RAG 知识片段" in user_text
         assert "### 公众号历史文章全文" in user_text
         assert "### 外网搜索结果" in user_text
-        assert "对话标题生成助手" in title_messages[0]["content"]
-        assert "现在还能买黄金吗？" in title_messages[1]["content"]
+        assert [type(item) for item in title_messages] == [SystemMessage, HumanMessage]
+        assert "对话标题生成助手" in title_messages[0].content
+        assert "现在还能买黄金吗？" in title_messages[1].content
     finally:
         await engine.dispose()
 
@@ -400,8 +403,8 @@ async def _skip_flow() -> None:
         assert result.rag_hits == [] and result.articles == [] and result.web_results == []
         assert result.errors == []
         assert rag.calls == [] and articles.calls == [] and web.calls == []
-        assert "没有可用参考资料" in llm.calls[1][-1]["content"]
-        assert "### RAG 知识片段" not in llm.calls[1][-1]["content"]
+        assert "没有可用参考资料" in llm.calls[1][-1].content
+        assert "### RAG 知识片段" not in llm.calls[1][-1].content
     finally:
         await engine.dispose()
 
@@ -772,25 +775,16 @@ async def _memory_flow() -> None:
 
         assert len(llm.calls) == 5
         second_planner, second_imitator = llm.calls[3], llm.calls[4]
-        print("第二轮规划消息:", [item["role"] for item in second_planner])
-        assert [item["role"] for item in second_planner] == [
-            "system",
-            "user",
-            "assistant",
-            "user",
-        ]
-        assert second_planner[1]["content"] == "现在还能买黄金吗？"
-        assert second_planner[2]["content"] == "第一轮回答"
-        assert "那白银呢？" in second_planner[3]["content"]
-        assert [item["role"] for item in second_imitator] == [
-            "system",
-            "user",
-            "assistant",
-            "user",
-        ]
-        assert second_imitator[1]["content"] == "现在还能买黄金吗？"
-        assert second_imitator[2]["content"] == "第一轮回答"
-        assert "那白银呢？" in second_imitator[-1]["content"]
+        print("第二轮规划消息类型:", [type(item).__name__ for item in second_planner])
+        expected_types = [SystemMessage, HumanMessage, AIMessage, HumanMessage]
+        assert [type(item) for item in second_planner] == expected_types
+        assert second_planner[1].content == "现在还能买黄金吗？"
+        assert second_planner[2].content == "第一轮回答"
+        assert "那白银呢？" in second_planner[3].content
+        assert [type(item) for item in second_imitator] == expected_types
+        assert second_imitator[1].content == "现在还能买黄金吗？"
+        assert second_imitator[2].content == "第一轮回答"
+        assert "那白银呢？" in second_imitator[-1].content
 
         graph = build_chat_graph(saver)
         snapshot = await graph.aget_state({"configurable": {"thread_id": first.thread_id}})
@@ -827,7 +821,7 @@ async def _title_flow() -> None:
     class BrokenLLM:
         """调用即抛 LLMError 的模型替身，用于验证命名回退。"""
 
-        async def ainvoke(self, messages: Sequence[dict[str, str]], **kwargs: object) -> AIMessage:
+        async def ainvoke(self, messages: Sequence[BaseMessage], **kwargs: object) -> AIMessage:
             """固定抛出大模型错误。"""
             raise LLMError("模型不可用")
 

@@ -13,8 +13,6 @@ from app.config import Configuration, get_configuration
 
 __all__ = ["LLMError", "create_chat_model", "invoke_text"]
 
-MessageLike = dict[str, str] | BaseMessage
-
 
 class LLMError(RuntimeError):
     """对话模型未配置、调用失败或返回结果不合法。"""
@@ -36,7 +34,7 @@ def create_chat_model(settings: Configuration | None = None) -> ChatOpenAI:
     )
 
 
-async def invoke_text(model: BaseChatModel, messages: Sequence[MessageLike]) -> str:
+async def invoke_text(model: BaseChatModel, messages: Sequence[BaseMessage]) -> str:
     """调用 ChatOpenAI 等聊天模型并返回文本回复，鉴权失败时提示检查配置。"""
     try:
         response = await model.ainvoke(messages)

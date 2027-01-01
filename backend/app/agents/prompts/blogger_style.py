@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+
 __all__ = [
     "MAX_ARTICLE_CHARS",
     "STYLE_GENERATOR_SYSTEM_PROMPT",
@@ -65,8 +67,8 @@ def build_generator_messages(
     articles: Sequence[StyleSourceArticle],
     *,
     max_chars_per_article: int = MAX_ARTICLE_CHARS,
-) -> list[dict[str, str]]:
-    """组装生成助手的消息：system 提示词 + 公众号名称与最近文章。"""
+) -> list[BaseMessage]:
+    """组装生成助手的消息：SystemMessage 提示词 + HumanMessage 公众号名称与最近文章。"""
     blocks: list[str] = []
     for index, article in enumerate(articles, start=1):
         published = f"（{article.time}）" if article.time else ""
@@ -80,18 +82,18 @@ def build_generator_messages(
         + "\n\n".join(blocks)
     )
     return [
-        {"role": "system", "content": STYLE_GENERATOR_SYSTEM_PROMPT},
-        {"role": "user", "content": user_content},
+        SystemMessage(content=STYLE_GENERATOR_SYSTEM_PROMPT),
+        HumanMessage(content=user_content),
     ]
 
 
-def build_scorer_messages(account: str, prompt: str) -> list[dict[str, str]]:
-    """组装评分助手的消息：system 提示词 + 公众号名称与待评分提示词。"""
+def build_scorer_messages(account: str, prompt: str) -> list[BaseMessage]:
+    """组装评分助手的消息：SystemMessage 提示词 + HumanMessage 公众号名称与待评分提示词。"""
     user_content = (
         f"公众号名称：{account}\n"
         f"待评分的博主对话风格提示词如下：\n\n{prompt}"
     )
     return [
-        {"role": "system", "content": STYLE_SCORER_SYSTEM_PROMPT},
-        {"role": "user", "content": user_content},
+        SystemMessage(content=STYLE_SCORER_SYSTEM_PROMPT),
+        HumanMessage(content=user_content),
     ]
