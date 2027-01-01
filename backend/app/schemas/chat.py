@@ -13,6 +13,7 @@ __all__ = [
     "ChatResponse",
     "RagHitRead",
     "StreamStartResponse",
+    "TokenUsageRead",
     "ToolCallRead",
     "WebResultRead",
 ]
@@ -90,6 +91,14 @@ class AccountListResponse(BaseModel):
     accounts: list[str] = Field(default_factory=list)
 
 
+class TokenUsageRead(BaseModel):
+    """一次对话的 token 消耗：输入、输出与合计。"""
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+
+
 class ChatResponse(BaseModel):
     """对话响应：会话信息、回答、风格提示词、工具调用轨迹、参考资料与错误。"""
 
@@ -103,3 +112,4 @@ class ChatResponse(BaseModel):
     articles: list[ArticleRefRead]
     web_results: list[WebResultRead]
     errors: list[str]
+    token_usage: TokenUsageRead

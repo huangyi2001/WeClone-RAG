@@ -6,11 +6,11 @@ import uuid
 from dataclasses import dataclass
 
 from langchain_core.messages import AIMessage, HumanMessage
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError
-from app.models import Conversation
+from app.models import Conversation, ThreadUsageStat
 from app.services.chat_service import ChatService
 
 __all__ = ["ChatMessage", "ConversationService"]
@@ -80,9 +80,10 @@ class ConversationService:
         user_id: uuid.UUID,
         thread_id: str,
     ) -> None:
-        """删除当前用户的会话记录，并尽力清理对应 checkpoint 短期记忆。"""
+        """删除当前用户的会话记录、对应线程的 token 统计，并尽力清理 checkpoint 短期记忆。"""
         conversation = await self._get_owned(session, user_id, thread_id)
         await session.delete(conversation)
+        await session.execute(delete(ThreadUsageStat).where(ThreadUsageStat.thread_id == thread_id))
         await session.commit()
         await self.chat_service.delete_thread_state(thread_id)
 

@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 
+import ThemeToggle from '@/components/ThemeToggle.vue'
 import { ApiError } from '@/lib/http'
 import { login } from '@/stores/auth'
 
@@ -30,6 +31,9 @@ async function handleSubmit(): Promise<void> {
 
 <template>
   <div class="login-page">
+    <div class="login-theme">
+      <ThemeToggle />
+    </div>
     <div class="login-glow login-glow--one"></div>
     <div class="login-glow login-glow--two"></div>
     <div class="login-card">
@@ -85,9 +89,15 @@ async function handleSubmit(): Promise<void> {
   min-height: 100vh;
   padding: 24px;
   overflow: hidden;
-  background:
-    radial-gradient(1100px 560px at 50% -10%, #e8eeff 0%, rgba(255, 255, 255, 0) 62%),
-    #ffffff;
+  background: var(--wc-login-bg);
+  transition: background-color 0.2s ease;
+}
+
+.login-theme {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  z-index: 2;
 }
 
 .login-glow {
@@ -103,7 +113,7 @@ async function handleSubmit(): Promise<void> {
   left: -80px;
   width: 420px;
   height: 420px;
-  background: #c7d4ff;
+  background: var(--wc-glow-1);
 }
 
 .login-glow--two {
@@ -111,7 +121,7 @@ async function handleSubmit(): Promise<void> {
   bottom: -160px;
   width: 380px;
   height: 380px;
-  background: #dbe7ff;
+  background: var(--wc-glow-2);
 }
 
 .login-card {
@@ -138,7 +148,7 @@ async function handleSubmit(): Promise<void> {
   width: 68px;
   height: 68px;
   border-radius: 22px;
-  background: linear-gradient(135deg, #5b78ff 0%, #3a55e8 100%);
+  background: var(--wc-logo-gradient);
   color: #ffffff;
   box-shadow: 0 18px 38px rgba(77, 107, 254, 0.34);
 }
@@ -148,7 +158,7 @@ async function handleSubmit(): Promise<void> {
   font-size: 34px;
   font-weight: 700;
   letter-spacing: -0.02em;
-  color: #161a26;
+  color: var(--wc-text-strong);
 }
 
 .brand-subtitle {
@@ -168,23 +178,23 @@ async function handleSubmit(): Promise<void> {
   width: 100%;
   height: 56px;
   padding: 0 20px;
-  border: 1.5px solid #e3e7f0;
+  border: 1.5px solid var(--wc-composer-border);
   border-radius: 18px;
   outline: none;
-  background: #ffffff;
+  background: var(--wc-surface);
   color: var(--wc-text);
   font-size: 16px;
-  box-shadow: 0 10px 30px rgba(31, 45, 88, 0.08);
+  box-shadow: var(--wc-shadow-composer);
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .login-input::placeholder {
-  color: #a6acb8;
+  color: var(--wc-placeholder);
 }
 
 .login-input:focus {
-  border-color: #9fb0ff;
-  box-shadow: 0 12px 34px rgba(77, 107, 254, 0.16);
+  border-color: var(--wc-input-focus-border);
+  box-shadow: var(--wc-shadow-composer-focus);
 }
 
 .login-submit {
@@ -197,7 +207,7 @@ async function handleSubmit(): Promise<void> {
   border: none;
   border-radius: 18px;
   background: var(--wc-brand);
-  color: #ffffff;
+  color: var(--wc-on-brand);
   font-size: 16px;
   font-weight: 600;
   cursor: pointer;
@@ -216,7 +226,8 @@ async function handleSubmit(): Promise<void> {
 
 .login-submit:disabled {
   cursor: not-allowed;
-  background: #c3cdf7;
+  background: var(--wc-send-disabled-bg);
+  color: var(--wc-text-tertiary);
   box-shadow: none;
 }
 

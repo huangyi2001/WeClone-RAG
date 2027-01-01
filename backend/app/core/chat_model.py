@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, TypeVar
 
 from langchain_core.exceptions import OutputParserException
@@ -19,7 +20,9 @@ __all__ = [
     "LLMError",
     "STRUCTURED_OUTPUT_METHOD",
     "StructuredOutputError",
+    "TokenUsage",
     "create_chat_model",
+    "extract_token_usage",
     "invoke_message",
     "invoke_structured",
     "invoke_text",
@@ -35,6 +38,55 @@ class LLMError(RuntimeError):
 
 class StructuredOutputError(LLMError):
     """结构化输出解析或 Pydantic 校验失败。"""
+
+
+@dataclass(slots=True)
+class TokenUsage:
+    """模型 token 用量：输入、输出与合计。"""
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+
+    def add(self, other: "TokenUsage") -> None:
+        """累加另一份 token 用量。"""
+        self.prompt_tokens += other.prompt_tokens
+        self.completion_tokens += other.completion_tokens
+        self.total_tokens += other.total_tokens
+
+    def as_dict(self) -> dict[str, int]:
+        """转换成接口与统计表使用的字典。"""
+        return {
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "total_tokens": self.total_tokens,
+        }
+
+
+def extract_token_usage(message: BaseMessage) -> TokenUsage:
+    """从模型返回消息中读取 token 用量，兼容 usage_metadata 与 OpenAI 风格 token_usage。"""
+    usage = getattr(message, "usage_metadata", None) or {}
+    prompt = _int_or_zero(usage.get("input_tokens")) if isinstance(usage, dict) else 0
+    completion = _int_or_zero(usage.get("output_tokens")) if isinstance(usage, dict) else 0
+    total = _int_or_zero(usage.get("total_tokens")) if isinstance(usage, dict) else 0
+    if not (prompt or completion or total):
+        metadata = getattr(message, "response_metadata", None) or {}
+        raw = metadata.get("token_usage") or metadata.get("usage") if isinstance(metadata, dict) else None
+        if isinstance(raw, dict):
+            prompt = _int_or_zero(raw.get("prompt_tokens") or raw.get("input_tokens"))
+            completion = _int_or_zero(raw.get("completion_tokens") or raw.get("output_tokens"))
+            total = _int_or_zero(raw.get("total_tokens"))
+    if total == 0:
+        total = prompt + completion
+    return TokenUsage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total)
+
+
+def _int_or_zero(value: Any) -> int:
+    """把模型返回的 token 数值安全转换为非负整数。"""
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
 
 
 def create_chat_model(settings: Configuration | None = None) -> ChatOpenAI:

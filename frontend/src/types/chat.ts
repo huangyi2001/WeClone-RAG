@@ -66,6 +66,12 @@ export interface StreamStart {
   account: string
 }
 
+export interface TokenUsage {
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+}
+
 export interface ChatDonePayload {
   thread_id: string
   title: string
@@ -77,6 +83,7 @@ export interface ChatDonePayload {
   articles: ArticleRef[]
   web_results: WebResult[]
   errors: string[]
+  token_usage: TokenUsage
 }
 
 export interface MessageMeta {
@@ -84,6 +91,7 @@ export interface MessageMeta {
   ragCount: number
   articleCount: number
   webCount: number
+  tokens: number
 }
 
 export interface UiMessage {

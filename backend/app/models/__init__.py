@@ -5,6 +5,7 @@ from app.models.base import Base, TimestampMixin
 from app.models.blogger_style import BloggerStyle
 from app.models.conversation import Conversation
 from app.models.refresh_token import RefreshToken
+from app.models.usage import ThreadUsageStat, UserUsageStat
 from app.models.user import User
 
 __all__ = [
@@ -13,6 +14,8 @@ __all__ = [
     "BloggerStyle",
     "Conversation",
     "RefreshToken",
+    "ThreadUsageStat",
     "TimestampMixin",
     "User",
+    "UserUsageStat",
 ]

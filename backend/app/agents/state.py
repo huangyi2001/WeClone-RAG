@@ -9,9 +9,10 @@ from typing import Annotated, Any, TypedDict
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
-from pydantic import BaseModel, ConfigDict, SkipValidation
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.chat_model import TokenUsage
 from app.core.web_search import WebSearcher
 from app.services.article_service import ArticleService
 from app.services.rag_service import RagService
@@ -89,6 +90,7 @@ class ChatContext(BaseModel):
     article_limit: int = 3
     web_count: int = 5
     on_event: SkipValidation[EventCallback | None] = None
+    usage: TokenUsage = Field(default_factory=TokenUsage)
 
     async def emit(self, event_type: str, **data: Any) -> None:
         """向事件回调发送一条过程事件（供流式推送展示阶段进度），未接入时静默忽略。"""

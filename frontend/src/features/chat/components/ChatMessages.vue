@@ -27,6 +27,9 @@ function metaItems(meta?: MessageMeta): string[] {
   if (items.length === 0 && meta.toolCalls > 0) {
     items.push('已尝试检索资料')
   }
+  if (meta.tokens > 0) {
+    items.unshift(`token ${meta.tokens.toLocaleString()}`)
+  }
   return items
 }
 
@@ -146,7 +149,7 @@ watch(
   height: 32px;
   margin-top: 2px;
   border-radius: 10px;
-  background: linear-gradient(135deg, #5b78ff 0%, #3a55e8 100%);
+  background: var(--wc-logo-gradient);
   color: #ffffff;
 }
 
@@ -196,8 +199,8 @@ watch(
   margin-top: 8px;
   padding: 10px 12px;
   border-radius: 12px;
-  background: #fef2f2;
-  color: #c0392b;
+  background: var(--wc-danger-soft);
+  color: var(--wc-danger-text);
   font-size: 13px;
   line-height: 1.6;
 }
@@ -212,8 +215,8 @@ watch(
 .meta-chip {
   padding: 4px 10px;
   border-radius: 999px;
-  background: var(--wc-surface-muted);
-  color: #6b7280;
+  background: var(--wc-chip-bg);
+  color: var(--wc-chip-text);
   font-size: 12px;
 }
 </style>

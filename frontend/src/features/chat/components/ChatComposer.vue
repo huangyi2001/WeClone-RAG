@@ -133,16 +133,16 @@ function handleStop(): void {
 .composer {
   width: 100%;
   padding: 14px 14px 10px 18px;
-  border: 1px solid #e3e7f0;
+  border: 1px solid var(--wc-composer-border);
   border-radius: 24px;
-  background: #ffffff;
-  box-shadow: 0 8px 30px rgba(31, 45, 88, 0.08);
+  background: var(--wc-surface);
+  box-shadow: var(--wc-shadow-composer);
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .composer:focus-within {
-  border-color: #b9c6ff;
-  box-shadow: 0 10px 34px rgba(77, 107, 254, 0.14);
+  border-color: var(--wc-brand-border-strong);
+  box-shadow: var(--wc-shadow-composer-focus);
 }
 
 .composer-input {
@@ -160,7 +160,7 @@ function handleStop(): void {
 }
 
 .composer-input::placeholder {
-  color: #a6acb8;
+  color: var(--wc-placeholder);
 }
 
 .composer-toolbar {
@@ -195,14 +195,15 @@ function handleStop(): void {
   padding: 0 12px;
   border-color: transparent;
   border-radius: 999px;
-  background: #f4f6fb;
+  background: var(--wc-composer-input-bg);
+  color: var(--wc-text);
   font-size: 13px;
 }
 
 .composer-account-select :deep(.t-input:hover),
 .composer-account-select :deep(.t-input.t-is-focused) {
-  border-color: #cdd7ff;
-  background: #eef2ff;
+  border-color: var(--wc-brand-border-strong);
+  background: var(--wc-brand-soft);
 }
 
 .composer-account-locked {
@@ -238,7 +239,7 @@ function handleStop(): void {
 
 .composer-send {
   background: var(--wc-brand);
-  color: #ffffff;
+  color: var(--wc-on-brand);
   box-shadow: 0 6px 16px rgba(77, 107, 254, 0.3);
 }
 
@@ -252,16 +253,16 @@ function handleStop(): void {
 
 .composer-send:disabled {
   cursor: not-allowed;
-  background: #dfe3ee;
+  background: var(--wc-send-disabled-bg);
   box-shadow: none;
 }
 
 .composer-stop {
-  background: #1f2329;
+  background: var(--wc-stop-bg);
 }
 
 .composer-stop:hover {
-  background: #343a44;
+  background: var(--wc-stop-hover);
 }
 
 .stop-square {
@@ -269,6 +270,6 @@ function handleStop(): void {
   width: 10px;
   height: 10px;
   border-radius: 2px;
-  background: #ffffff;
+  background: var(--wc-stop-fg);
 }
 </style>

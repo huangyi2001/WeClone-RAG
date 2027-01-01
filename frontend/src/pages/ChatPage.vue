@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 
+import ThemeToggle from '@/components/ThemeToggle.vue'
 import ChatComposer from '@/features/chat/components/ChatComposer.vue'
 import ChatMessages from '@/features/chat/components/ChatMessages.vue'
 import ChatSidebar from '@/features/chat/components/ChatSidebar.vue'
@@ -225,6 +226,7 @@ async function handleSend(text: string): Promise<void> {
             ragCount: payload.rag_hits.length,
             articleCount: payload.articles.length,
             webCount: payload.web_results.length,
+            tokens: payload.token_usage?.total_tokens ?? 0,
           }
           if (isNew) {
             conversations.value = conversations.value.map((item) =>
@@ -364,6 +366,7 @@ onBeforeUnmount(() => {
         <div class="chat-header-title">{{ activeTitle }}</div>
         <div class="chat-header-actions">
           <span v-if="activeAccount" class="account-pill">{{ activeAccount }}</span>
+          <ThemeToggle />
         </div>
       </header>
 
@@ -428,14 +431,14 @@ onBeforeUnmount(() => {
   display: flex;
   height: 100vh;
   overflow: hidden;
-  background: #ffffff;
+  background: var(--wc-surface);
 }
 
 .sidebar-mask {
   position: fixed;
   inset: 0;
   z-index: 20;
-  background: rgba(15, 23, 42, 0.32);
+  background: var(--wc-mask);
 }
 
 .chat-main {
@@ -444,7 +447,7 @@ onBeforeUnmount(() => {
   flex: 1;
   flex-direction: column;
   min-width: 0;
-  background: #ffffff;
+  background: var(--wc-surface);
 }
 
 .chat-header {
@@ -469,7 +472,7 @@ onBeforeUnmount(() => {
 }
 
 .menu-button:hover {
-  background: var(--wc-surface-muted);
+  background: var(--wc-surface-hover);
 }
 
 .chat-header-title {
@@ -482,6 +485,9 @@ onBeforeUnmount(() => {
 }
 
 .chat-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin-left: auto;
 }
 
@@ -545,14 +551,14 @@ onBeforeUnmount(() => {
   width: 58px;
   height: 58px;
   border-radius: 18px;
-  background: linear-gradient(135deg, #5b78ff 0%, #3a55e8 100%);
-  color: #ffffff;
+  background: var(--wc-logo-gradient);
+  color: var(--wc-on-brand);
   box-shadow: 0 16px 34px rgba(77, 107, 254, 0.3);
 }
 
 .chat-welcome h2 {
   margin: 8px 0 0;
-  color: #161a26;
+  color: var(--wc-text-strong);
   font-size: 28px;
   font-weight: 700;
   letter-spacing: -0.02em;

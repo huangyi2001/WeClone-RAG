@@ -15,7 +15,7 @@ from app.agents.chat_assistant import ConversationNamer
 from app.agents.graph import build_chat_graph
 from app.agents.state import ChatContext, EventCallback, ToolTrace
 from app.config import Configuration, get_configuration
-from app.core.chat_model import LLMError, create_chat_model
+from app.core.chat_model import LLMError, TokenUsage, create_chat_model
 from app.core.checkpoint import CheckpointerError, get_postgres_checkpointer
 from app.core.exceptions import AppError, BadRequestError, NotFoundError
 from app.core.logging import logger
@@ -24,6 +24,7 @@ from app.models import Conversation
 from app.services.article_service import ArticleService
 from app.services.rag_service import RagService
 from app.services.style_service import StyleService
+from app.services.usage_service import UsageService
 
 __all__ = ["ChatResult", "ChatService"]
 
@@ -45,6 +46,7 @@ class ChatResult:
     articles: list[dict[str, Any]]
     web_results: list[dict[str, Any]]
     errors: list[str]
+    token_usage: TokenUsage
 
     def to_dict(self) -> dict[str, Any]:
         """转成与对话接口响应一致的字典，供流式 done 事件下发。"""
@@ -59,6 +61,7 @@ class ChatResult:
             "articles": self.articles,
             "web_results": self.web_results,
             "errors": self.errors,
+            "token_usage": self.token_usage.as_dict(),
         }
 
 
@@ -76,6 +79,7 @@ class ChatService:
         rag_service: RagService | None = None,
         web_search: WebSearcher | None = None,
         namer: ConversationNamer | None = None,
+        usage_service: UsageService | None = None,
         graph: Any | None = None,
         rag_top_k: int = DEFAULT_RAG_TOP_K,
         article_limit: int = DEFAULT_ARTICLE_LIMIT,
@@ -89,6 +93,7 @@ class ChatService:
         self.article_service = article_service or ArticleService(settings=self.settings)
         self.rag_service = rag_service or RagService(settings=self.settings)
         self.web_search = web_search or YuanbaoSearchClient(self.settings)
+        self.usage_service = usage_service or UsageService()
         self._namer = namer
         self._graph = graph
         self._compiled_graph: Any | None = None
@@ -177,6 +182,18 @@ class ChatService:
         if is_new:
             conversation.title = await self.namer.name(text)
             logger.info("chat | 对话标题：{}", conversation.title)
+        await self.usage_service.record(
+            session,
+            user_id=conversation.user_id,
+            thread_id=conversation.thread_id,
+            usage=context.usage,
+        )
+        logger.info(
+            "chat | token 消耗 总计={}（输入={}，输出={}）",
+            context.usage.total_tokens,
+            context.usage.prompt_tokens,
+            context.usage.completion_tokens,
+        )
         conversation.updated_at = datetime.now(timezone.utc)
         await session.commit()
         return ChatResult(
@@ -190,6 +207,7 @@ class ChatService:
             articles=trace.articles,
             web_results=trace.web_results,
             errors=trace.errors,
+            token_usage=context.usage,
         )
 
     async def answer(

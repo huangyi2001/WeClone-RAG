@@ -21,6 +21,7 @@ from app.schemas.chat import (
     ChatResponse,
     RagHitRead,
     StreamStartResponse,
+    TokenUsageRead,
     ToolCallRead,
     WebResultRead,
 )
@@ -135,4 +136,5 @@ def _to_response(result: ChatResult) -> ChatResponse:
             for item in result.web_results
         ],
         errors=result.errors,
+        token_usage=TokenUsageRead(**result.token_usage.as_dict()),
     )

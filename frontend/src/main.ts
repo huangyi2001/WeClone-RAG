@@ -4,7 +4,10 @@ import 'tdesign-vue-next/es/style/index.css'
 
 import App from './App.vue'
 import router from './router'
+import { initTheme } from './stores/theme'
 import './styles/main.css'
+
+initTheme()
 
 window.addEventListener('auth:expired', () => {
   if (router.currentRoute.value.name !== 'login') {

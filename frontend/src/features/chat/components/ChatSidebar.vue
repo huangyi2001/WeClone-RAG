@@ -138,8 +138,8 @@ function shortTime(value: string): string {
   width: 272px;
   height: 100%;
   padding: 18px 14px 14px;
-  border-right: 1px solid #eceef5;
-  background: #f7f8fc;
+  border-right: 1px solid var(--wc-border);
+  background: var(--wc-surface-muted);
 }
 
 .sidebar-brand {
@@ -147,7 +147,7 @@ function shortTime(value: string): string {
   align-items: center;
   gap: 10px;
   padding: 2px 8px 16px;
-  color: #1a1f2b;
+  color: var(--wc-text-strong);
   font-size: 16px;
   font-weight: 700;
   letter-spacing: -0.01em;
@@ -159,7 +159,7 @@ function shortTime(value: string): string {
   width: 28px;
   height: 28px;
   border-radius: 9px;
-  background: linear-gradient(135deg, #5b78ff 0%, #3a55e8 100%);
+  background: var(--wc-logo-gradient);
   color: #ffffff;
 }
 
@@ -170,10 +170,10 @@ function shortTime(value: string): string {
   gap: 8px;
   width: 100%;
   height: 42px;
-  border: 1px solid #dfe5ff;
+  border: 1px solid var(--wc-brand-border);
   border-radius: 12px;
   background: var(--wc-brand-soft);
-  color: #3a55e8;
+  color: var(--wc-brand);
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
@@ -181,8 +181,8 @@ function shortTime(value: string): string {
 }
 
 .new-chat-button:hover {
-  border-color: #cdd8ff;
-  background: #e3eaff;
+  border-color: var(--wc-brand-border-strong);
+  background: var(--wc-brand-soft-hover);
 }
 
 .sidebar-section-title {
@@ -220,11 +220,11 @@ function shortTime(value: string): string {
 }
 
 .conversation-item:hover {
-  background: #eef1f8;
+  background: var(--wc-surface-hover);
 }
 
 .conversation-item.is-active {
-  background: #e6ecff;
+  background: var(--wc-surface-active);
 }
 
 .conversation-text {
@@ -274,12 +274,12 @@ function shortTime(value: string): string {
 }
 
 .icon-button:hover {
-  background: #e2e7f3;
-  color: var(--wc-text-secondary);
+  background: var(--wc-icon-hover-bg);
+  color: var(--wc-text);
 }
 
 .icon-button--danger:hover {
-  background: #fdeaea;
+  background: var(--wc-danger-soft);
   color: var(--wc-danger);
 }
 
@@ -289,7 +289,7 @@ function shortTime(value: string): string {
   gap: 8px;
   margin-top: 8px;
   padding: 12px 6px 2px;
-  border-top: 1px solid #eceef5;
+  border-top: 1px solid var(--wc-border);
 }
 
 .user-chip {
@@ -307,15 +307,15 @@ function shortTime(value: string): string {
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  background: #dfe6ff;
-  color: #3a55e8;
+  background: var(--wc-avatar-bg);
+  color: var(--wc-avatar-text);
   font-size: 13px;
   font-weight: 600;
 }
 
 .user-name {
   overflow: hidden;
-  color: #2b303b;
+  color: var(--wc-text);
   font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -327,7 +327,7 @@ function shortTime(value: string): string {
     top: 0;
     left: 0;
     z-index: 30;
-    box-shadow: 0 12px 40px rgba(20, 30, 60, 0.16);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.28);
     transform: translateX(-100%);
     transition: transform 0.2s ease;
   }

@@ -38,7 +38,7 @@ from langgraph.runtime import Runtime
 from app.agents.prompts.chat import CHAT_AGENT_SYSTEM_PROMPT
 from app.agents.state import ChatContext, ChatState
 from app.agents.tools import CHAT_TOOLS
-from app.core.chat_model import LLMError, invoke_message
+from app.core.chat_model import LLMError, extract_token_usage, invoke_message
 from app.core.logging import logger
 
 __all__ = ["MAX_TOOL_ROUNDS", "build_chat_graph", "get_chat_graph"]
@@ -81,6 +81,8 @@ async def agent_node(state: ChatState, runtime: Runtime[ChatContext]) -> dict[st
         model = model.bind_tools(CHAT_TOOLS)
     await context.emit("status", stage="thinking", message="正在思考…")
     response = await invoke_message(model, messages)
+    if isinstance(response, AIMessage):
+        context.usage.add(extract_token_usage(response))
     if isinstance(response, AIMessage) and response.tool_calls:
         names = ", ".join(call["name"] for call in response.tool_calls)
         logger.info("agent | 第 {} 轮调用工具：{}", _tool_rounds(history) + 1, names)
