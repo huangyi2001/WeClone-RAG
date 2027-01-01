@@ -25,6 +25,7 @@ def _build_store(tmp_path: Path) -> LanceVectorStore:
                 text=f"A{index}",
                 vector=[1.0, 0.0] if index == 2 else [0.0, 0.5],
                 title="文章A",
+                account="金渐成",
                 author="金不换",
                 time="2026-01-01 08:00",
                 source="a.md",
@@ -38,6 +39,7 @@ def _build_store(tmp_path: Path) -> LanceVectorStore:
                 text=f"B{index - 8}",
                 vector=[0.0, 1.0] if index == 8 else [0.0, 1.5],
                 title="文章B",
+                account="金渐成",
                 author="金不换",
                 time="2026-01-02 08:00",
                 source="a.md",
@@ -67,12 +69,13 @@ def test_rag_search_with_context_lines(tmp_path: Path) -> None:
     hit = hits[0]
     assert hit.id == "a.md#2"
     assert hit.text == "A2"
+    assert hit.account == "金渐成"
     assert hit.before == ("A0", "A1")
     assert hit.after == ("A3", "A4", "A5")
 
     formatted = format_rag_hits([hit.to_dict()])
     print("工具返回文本:\n" + formatted)
-    assert "文章A | 作者：金不换 | 时间：2026-01-01 08:00" in formatted
+    assert "文章A | 公众号：金渐成 | 作者：金不换 | 时间：2026-01-01 08:00" in formatted
     assert "A0\nA1\n【命中】A2\nA3\nA4\nA5" in formatted
 
 
@@ -110,6 +113,7 @@ def test_rag_search_without_context(tmp_path: Path) -> None:
     }
     formatted = format_rag_hits([legacy])
     print("旧记录格式化:\n" + formatted)
+    assert "文章A | 作者：金不换 | 时间：2026-01-01 08:00" in formatted
     assert "【命中】A2" in formatted
 
 

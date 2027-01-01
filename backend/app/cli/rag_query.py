@@ -50,7 +50,7 @@ def _echo_hits(hits: list[RagHit]) -> None:
     """格式化打印检索结果：序号、距离、元数据、上下文行与来源。"""
     for rank, hit in enumerate(hits, start=1):
         typer.echo(f"\n[{rank}] 距离: {hit.distance:.4f}")
-        typer.echo(f"  标题: {hit.title} | 作者: {hit.author} | 时间: {hit.time}")
+        typer.echo(f"  标题: {hit.title} | 公众号: {hit.account} | 作者: {hit.author} | 时间: {hit.time}")
         for line in hit.before:
             typer.echo(f"       {line}")
         typer.echo(f"  命中: {hit.text}")

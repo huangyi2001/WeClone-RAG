@@ -6,7 +6,12 @@ import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
-__all__ = ["iter_markdown_files", "move_to_success", "resolve_success_dir"]
+__all__ = ["account_from_path", "iter_markdown_files", "move_to_success", "resolve_success_dir"]
+
+
+def account_from_path(path: str | Path) -> str:
+    """取文件名去掉 .md 后缀作为公众号名称。"""
+    return Path(path).expanduser().stem
 
 
 def resolve_success_dir(

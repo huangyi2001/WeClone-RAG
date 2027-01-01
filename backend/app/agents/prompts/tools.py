@@ -27,6 +27,7 @@ RAG_HIT_TEMPLATE = "[{index}] {meta}\n{body}"
 RAG_HIT_NO_META_TEMPLATE = "[{index}]\n{body}"
 RAG_HIT_LINE_TEMPLATE = "【命中】{text}"
 RAG_CONTEXT_TRUNCATED_TEMPLATE = "{text}…"
+RAG_ACCOUNT_TEMPLATE = "公众号：{account}"
 RAG_AUTHOR_TEMPLATE = "作者：{author}"
 RAG_TIME_TEMPLATE = "时间：{time}"
 
@@ -97,9 +98,12 @@ def format_web_results(query: str, results: Sequence[dict[str, Any]]) -> str:
 def _format_rag_hit(hit: dict[str, Any], index: int) -> str:
     """把一条 RAG 命中格式化为带标题、作者、时间及上下各 N 行原文的片段，命中行以标记区分。"""
     title = str(hit.get("title") or "").strip()
+    account = str(hit.get("account") or "").strip()
     author = str(hit.get("author") or "").strip()
     time = str(hit.get("time") or "").strip()
     meta_parts = [title]
+    if account:
+        meta_parts.append(RAG_ACCOUNT_TEMPLATE.format(account=account))
     if author:
         meta_parts.append(RAG_AUTHOR_TEMPLATE.format(author=author))
     if time:

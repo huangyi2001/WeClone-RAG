@@ -1,6 +1,6 @@
 """LanceDB 向量库封装：建表、按来源写入、删除、统计与相似度检索。
 
-``kb_chunks`` 表字段：id、vector、text、title、author、time、source、chunk_index。
+``kb_chunks`` 表字段：id、vector、text、title、account、author、time、source、chunk_index。
 向量维度由 ``EMBEDDING_DIMENSION`` 决定，已存在的表维度不一致时直接报错。
 """
 
@@ -36,6 +36,7 @@ class VectorRecord:
     text: str
     vector: list[float]
     title: str = ""
+    account: str = ""
     author: str = ""
     time: str = ""
     source: str = ""
@@ -48,6 +49,7 @@ class VectorRecord:
             VECTOR_COLUMN: self.vector,
             "text": self.text,
             "title": self.title,
+            "account": self.account,
             "author": self.author,
             "time": self.time,
             "source": self.source,
@@ -107,6 +109,7 @@ class LanceVectorStore:
                 pa.field(VECTOR_COLUMN, pa.list_(pa.float32(), self.dimension)),
                 pa.field("text", pa.string()),
                 pa.field("title", pa.string()),
+                pa.field("account", pa.string()),
                 pa.field("author", pa.string()),
                 pa.field("time", pa.string()),
                 pa.field("source", pa.string()),
@@ -115,7 +118,7 @@ class LanceVectorStore:
         )
 
     def ensure_table(self, *, overwrite: bool = False) -> Any:
-        """确保表存在且维度一致；overwrite 为 True 时重建空表。"""
+        """确保表存在、维度一致且含 account 列；overwrite 为 True 时重建空表。"""
         if overwrite or not self.db.table_exists([self.table_name]):
             return self.db.create_table(self.table_name, schema=self.schema(), mode="overwrite")
         table = self.db.open_table(self.table_name)
@@ -124,6 +127,9 @@ class LanceVectorStore:
             raise ValueError(
                 f"LanceDB 表 {self.table_name} 的向量维度为 {actual}，与配置的 {self.dimension} 不一致，请先删除旧表或更换表名"
             )
+        if "account" not in table.schema.names:
+            table.add_columns(pa.field("account", pa.string()))
+            table = self.db.open_table(self.table_name)
         return table
 
     def delete_source(self, source: str) -> None:

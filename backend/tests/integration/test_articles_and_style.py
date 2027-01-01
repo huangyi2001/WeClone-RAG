@@ -128,16 +128,17 @@ async def _article_flow(tmp_path: Path) -> None:
     engine, factory = await _create_factory()
     try:
         service = ArticleService()
-        md = _write(tmp_path / "合集.md", SYNTHETIC_MD)
+        md = _write(tmp_path / "金渐成.md", SYNTHETIC_MD)
         async with factory() as session:
             result = await service.import_markdown(session, md)
             print("单文件导入:", result)
-            assert result.source == "合集.md"
+            assert result.source == "金渐成.md"
             assert result.parsed == 4 and result.inserted == 4 and result.removed == 0
             assert result.total == 4
 
             rows = await service.search(session, account="金渐成")
-            assert [row.title for row in rows] == ["第三篇", "第二篇", "第一篇"]
+            assert [row.title for row in rows] == ["第三篇", "其他篇", "第二篇", "第一篇"]
+            assert all(row.account == "金渐成" for row in rows)
             by_title = await service.search(session, title="第二")
             assert [row.title for row in by_title] == ["第二篇"]
 
@@ -150,9 +151,10 @@ async def _article_flow(tmp_path: Path) -> None:
             assert first.published_at.strftime("%Y-%m-%d %H:%M") == "2022-11-05 21:42"
 
             recent = await service.list_recent(session, "金渐成", limit=2)
-            assert [row.title for row in recent] == ["第三篇", "第二篇"]
+            assert [row.title for row in recent] == ["第三篇", "其他篇"]
             assert await service.count(session) == 4
-            assert await service.count(session, account="其他号") == 1
+            assert await service.count(session, account="金渐成") == 4
+            assert await service.count(session, account="其他号") == 0
 
             again = await service.import_markdown(session, md)
             print("重复导入:", again)

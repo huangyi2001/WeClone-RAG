@@ -1,6 +1,7 @@
 """Markdown 入库服务：切块 → 调用向量接口 → 分批写入 LanceDB。
 
-支持单个文件入库与目录批量入库：目录模式下递归处理所有 ``.md`` 文件，
+支持单个文件入库与目录批量入库：公众号名取文件名去掉 ``.md`` 后缀，
+随 chunk 元数据一起写入向量库。目录模式下递归处理所有 ``.md`` 文件，
 每个文件入库成功后立即移动到 success 目录（默认 ``<目录>/success`` 并保留相对路径）。
 下次运行时 success 目录下的文件会被跳过，因此异常中断后直接重跑即可继续。
 入库失败的文件留在原位置，修复后重跑会重新处理。
@@ -112,6 +113,7 @@ class IngestService:
                         text=item.chunk,
                         vector=[float(value) for value in vector],
                         title=item.metadata.title,
+                        account=item.metadata.account,
                         author=item.metadata.author,
                         time=item.metadata.time,
                         source=source,

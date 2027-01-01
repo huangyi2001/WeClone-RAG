@@ -37,6 +37,7 @@ export interface ToolCall {
 export interface RagHit {
   id: string
   title: string
+  account: string
   author: string
   time: string
   text: string

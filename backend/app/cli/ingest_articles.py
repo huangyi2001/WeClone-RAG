@@ -6,7 +6,8 @@
     PYTHONPATH=backend python3 -m app.cli ingest_articles "/path/to/markdown_dir"
     PYTHONPATH=backend python3 -m app.cli ingest_articles "/path/to/markdown_dir" --success-dir /path/to/success_articles
 
-参数 ``md_path`` 可传单个文件或目录。目录模式递归处理所有 ``.md`` 文件，
+参数 ``md_path`` 可传单个文件或目录。公众号名（account）直接取文件名去掉 ``.md`` 后缀，
+不从作者行正则匹配。目录模式递归处理所有 ``.md`` 文件，
 成功一个移动一个到 ``<目录>/success_articles``（可用 ``--success-dir`` 指定），
 中断后重跑即可继续；失败文件留在原目录待重试。
 执行前会确保数据表已存在（等价于自动执行一次 init_db）。

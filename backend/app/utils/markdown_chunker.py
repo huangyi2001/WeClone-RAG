@@ -10,8 +10,9 @@
     ---
     # 下一篇标题
 
+公众号名称统一取文件名去掉 ``.md`` 后缀，不再从作者行正则匹配；
 作者行兼容三种变体：``*原创 作者 公众号 日期*``、``*作者 公众号 日期*``、
-``*公众号 日期*``；无独立作者时 author 取公众号名。
+``*公众号 日期*``，解析出的作者名会剔除末尾与文件名相同的公众号名，无独立作者时 author 取公众号名。
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
+
+from app.utils.markdown_files import account_from_path
 
 __all__ = ["Article", "Chunk", "ChunkMetadata", "MarkdownChunker"]
 
@@ -39,15 +42,21 @@ def _normalize_time(date_part: str, clock: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class ChunkMetadata:
-    """向量化时随 chunk 一起写入的元数据，只保留标题、作者、时间。"""
+    """向量化时随 chunk 一起写入的元数据：标题、公众号、作者、时间。"""
 
     title: str
+    account: str
     author: str
     time: str
 
     def to_dict(self) -> dict[str, str]:
-        """转成只含 title / author / time 的字典。"""
-        return {"title": self.title, "author": self.author, "time": self.time}
+        """转成只含 title / account / author / time 的字典。"""
+        return {
+            "title": self.title,
+            "account": self.account,
+            "author": self.author,
+            "time": self.time,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,14 +98,16 @@ class MarkdownChunker:
     - 以 `# 标题` 为文章边界，逐篇解析；
     - 丢弃 `---` 分隔线及其后的评论区（`>` 开头的行）；
     - 丢弃标题行、作者行与空行；
-    - 每行正文作为一个 chunk，共享所在文章的 metadata（title / author / time）。
+    - 每行正文作为一个 chunk，共享所在文章的 metadata（title / account / author / time）；
+    - 公众号名取文件名去掉 ``.md`` 后缀。
     """
 
     def __init__(self, md_path: str | Path) -> None:
-        """校验并保存 Markdown 文件路径。"""
+        """校验并保存 Markdown 文件路径，并以文件名解析公众号名。"""
         self.md_path = Path(md_path).expanduser()
         if not self.md_path.is_file():
             raise FileNotFoundError(f"Markdown 文件不存在: {self.md_path}")
+        self.account = account_from_path(self.md_path)
 
     def chunk(self) -> list[Chunk]:
         """返回全部 chunk（按原文顺序）。"""
@@ -121,7 +132,7 @@ class MarkdownChunker:
     def iter_articles(self) -> Iterator[Article]:
         """流式产出完整文章，正文不含标题行、作者行、分隔线与评论区。"""
         for title, block in self._iter_articles():
-            author, account, published_at = self._parse_header(block)
+            author, published_at = self._parse_header(block)
             lines: list[str] = []
             for line in block:
                 text = line.strip()
@@ -132,7 +143,7 @@ class MarkdownChunker:
                 lines.append(text)
             yield Article(
                 title=title,
-                account=account,
+                account=self.account,
                 author=author,
                 time=published_at,
                 content="\n".join(lines),
@@ -155,25 +166,28 @@ class MarkdownChunker:
         if title is not None:
             yield title, block
 
-    @staticmethod
-    def _build_metadata(title: str, block: list[str]) -> ChunkMetadata:
+    def _build_metadata(self, title: str, block: list[str]) -> ChunkMetadata:
         """从文章块中解析作者行，组装该篇的 metadata。"""
-        author, _account, published_at = MarkdownChunker._parse_header(block)
-        return ChunkMetadata(title=title, author=author, time=published_at)
+        author, published_at = self._parse_header(block)
+        return ChunkMetadata(
+            title=title,
+            account=self.account,
+            author=author,
+            time=published_at,
+        )
 
-    @staticmethod
-    def _parse_header(block: list[str]) -> tuple[str, str, str]:
-        """从文章块解析作者行，返回 (作者, 公众号, 发布时间)。"""
+    def _parse_header(self, block: list[str]) -> tuple[str, str]:
+        """从文章块解析作者行，返回 (作者, 发布时间)，公众号名取文件名。"""
         author = ""
-        account = ""
         published_at = ""
         for line in block:
             matched = _AUTHOR_LINE_RE.match(line.strip())
             if matched is None:
                 continue
             names = matched["names"].split()
-            account = names[-1]
-            author = " ".join(names[:-1]) or account
+            if names and names[-1] == self.account:
+                names = names[:-1]
+            author = " ".join(names) or self.account
             published_at = _normalize_time(matched["date"], matched["clock"])
             break
-        return author, account, published_at
+        return author, published_at

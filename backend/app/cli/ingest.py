@@ -7,6 +7,7 @@
     PYTHONPATH=backend python3 -m app.cli ingest "/path/to/markdown_dir" --success-dir /path/to/success
 
 参数 ``md_path`` 可传单个文件或目录，``--batch-size`` 指定每批请求的文本条数。
+公众号名（account）直接取文件名去掉 ``.md`` 后缀，不从作者行正则匹配。
 目录模式会递归处理所有 ``.md`` 文件，成功一个移动一个到 ``<目录>/success``，
 中断后重跑即可继续。
 """

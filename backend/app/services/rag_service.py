@@ -22,6 +22,7 @@ class RagHit:
     id: str
     text: str
     title: str
+    account: str
     author: str
     time: str
     source: str
@@ -36,6 +37,7 @@ class RagHit:
             "id": self.id,
             "text": self.text,
             "title": self.title,
+            "account": self.account,
             "author": self.author,
             "time": self.time,
             "source": self.source,
@@ -86,6 +88,7 @@ class RagService:
                 id=str(row.get("id", "")),
                 text=str(row.get("text", "")),
                 title=str(row.get("title", "")),
+                account=str(row.get("account") or ""),
                 author=str(row.get("author", "")),
                 time=str(row.get("time", "")),
                 source=str(row.get("source", "")),
