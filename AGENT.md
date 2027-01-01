@@ -34,7 +34,7 @@ backend/app/
 ├── workers/         后台任务：ingest_worker / memory_worker
 ├── utils/           辅助模块：Markdown 解析、文件扫描与 success 目录处理
 ├── dependencies.py  get_db / get_current_user / get_chat_service
-├── cli/             命令行工具，每个子命令一个文件（ingest / ingest_articles / init_db / rag_query / stats / optimize / chat / help）
+├── cli/             命令行工具，每个子命令一个文件（ingest / ingest_articles / init_db / rag_query / stats / optimize / chat / graph / help）
 ├── config.py        Configuration 配置类
 └── main.py          FastAPI 入口
 backend/tests/       unit / integration，conftest.py 负责把 backend 加入 sys.path
@@ -42,6 +42,8 @@ frontend/src/        pages / features(auth, chat, knowledge, memory) / lib / com
 data/                本地数据（uploads / pg / redis / lancedb），不入库
 scripts/  docs/
 ```
+
+项目根目录另有 `app -> backend/app` 符号链接，让根目录下可直接执行 `python3 -m app.cli <命令>`（无需 `PYTHONPATH=backend`）。
 
 ## 架构约定
 

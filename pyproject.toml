@@ -27,6 +27,7 @@ dependencies = [
     "lancedb",
     "pyarrow",
     "typer",
+    "grandalf",
 ]
 
 [project.optional-dependencies]

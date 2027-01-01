@@ -5,8 +5,8 @@
     python3 -m app.cli --help
     python3 -m app.cli help
 
-在 ``backend`` 目录下可直接执行；在项目根目录执行时用
-``PYTHONPATH=backend python3 -m app.cli ...``；安装项目后也可用 ``weclone``。
+项目根目录（根目录 ``app`` 链接到 ``backend/app``）与 ``backend`` 目录下均可直接执行；
+也可以用 ``PYTHONPATH=backend python3 -m app.cli ...``，安装项目后可用 ``weclone``。
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import typer
 
 cli = typer.Typer(add_completion=False, help="WeClone-RAG 命令行工具")
 
-from app.cli import chat, help_cmd, ingest, ingest_articles, init_db, optimize, rag_query, stats
+from app.cli import chat, graph, help_cmd, ingest, ingest_articles, init_db, optimize, rag_query, stats
 
 
 def main() -> None:

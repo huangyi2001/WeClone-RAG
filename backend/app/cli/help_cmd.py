@@ -32,4 +32,4 @@ def help_command() -> None:
         name = command.name or (command.callback.__name__ if command.callback else "")
         typer.echo(f"  {name:<16} {_command_summary(command)}")
     typer.echo("")
-    typer.echo("查看某个命令的参数详情：PYTHONPATH=backend python3 -m app.cli <命令> --help")
+    typer.echo("查看某个命令的参数详情：python3 -m app.cli <命令> --help")
