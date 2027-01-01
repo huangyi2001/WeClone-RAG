@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it'
+import markdownItCjkFriendly from 'markdown-it-cjk-friendly'
 
 const md = new MarkdownIt({
   html: false,
@@ -6,6 +7,7 @@ const md = new MarkdownIt({
   breaks: true,
   typographer: false,
 })
+md.use(markdownItCjkFriendly)
 
 const defaultLinkOpen =
   md.renderer.rules.link_open ??
