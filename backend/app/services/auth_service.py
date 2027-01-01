@@ -69,17 +69,17 @@ async def register_user(
     session: AsyncSession,
     *,
     username: str,
-    email: str,
+    email: str | None = None,
     password: str,
     nickname: str | None = None,
     is_superuser: bool = False,
 ) -> User:
-    """注册新用户，用户名或邮箱重复时抛 ConflictError。"""
+    """注册新用户，用户名或邮箱重复时抛 ConflictError；email 可省略。"""
     username = username.strip()
-    email = email.strip().lower()
+    email = email.strip().lower() if email else None
     if await _get_user_by_username(session, username) is not None:
         raise ConflictError("用户名已被占用", code="username_exists")
-    if await _get_user_by_email(session, email) is not None:
+    if email and await _get_user_by_email(session, email) is not None:
         raise ConflictError("邮箱已被注册", code="email_exists")
 
     user = User(

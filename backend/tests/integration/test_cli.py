@@ -74,6 +74,15 @@ def test_create_user_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         assert prompt.exit_code == 0, prompt.output
         assert "用户已创建: bob" in prompt.output
 
+        no_email = runner.invoke(
+            cli,
+            ["create_user", "carol", "--password", "secret789"],
+        )
+        print("无邮箱用户输出:", no_email.output.strip())
+        assert no_email.exit_code == 0, no_email.output
+        assert "用户已创建: carol" in no_email.output
+        assert "邮箱: -" in no_email.output
+
         duplicate = runner.invoke(
             cli,
             ["create_user", "alice", "--email", "other@example.com", "--password", "secret123"],
@@ -90,6 +99,14 @@ def test_create_user_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         assert invalid.exit_code == 1
         assert "用户名需为 2-32 位字母、数字或下划线" in invalid.output
 
+        bad_email = runner.invoke(
+            cli,
+            ["create_user", "dave", "--email", "not-an-email", "--password", "secret123"],
+        )
+        print("邮箱格式错误输出:", bad_email.output.strip())
+        assert bad_email.exit_code == 1
+        assert "邮箱格式不正确" in bad_email.output
+
         async def _verify() -> list[User]:
             """查询已创建用户的用户名、邮箱、昵称与角色字段。"""
             async with get_session_factory()() as session:
@@ -97,7 +114,7 @@ def test_create_user_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
                 return list(rows.scalars().all())
 
         users = asyncio.run(_verify())
-        assert [user.username for user in users] == ["admin", "alice", "bob"]
+        assert [user.username for user in users] == ["admin", "alice", "bob", "carol"]
         by_name = {user.username: user for user in users}
         assert security.verify_password("secret123", by_name["alice"].hashed_password)
         assert "secret123" not in by_name["alice"].hashed_password
@@ -106,5 +123,7 @@ def test_create_user_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         assert by_name["alice"].is_active is True
         assert by_name["admin"].is_superuser is True
         assert security.verify_password("secret456", by_name["bob"].hashed_password)
+        assert by_name["carol"].email is None
+        assert security.verify_password("secret789", by_name["carol"].hashed_password)
     finally:
         _reset_caches()

@@ -15,7 +15,7 @@ class UserRead(BaseModel):
 
     id: uuid.UUID
     username: str
-    email: EmailStr
+    email: EmailStr | None
     nickname: str | None
     is_active: bool
     created_at: datetime
