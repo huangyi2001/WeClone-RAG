@@ -2,7 +2,7 @@
 
 用法::
 
-    python3 -m app.cli ingest "/path/to/[金渐成](20270102).jsonl"
+    python3 -m app.cli ingest "/path/to/[nickname](20270102).jsonl"
     python3 -m app.cli ingest "/path/to/jsonl_dir"
 
 一行 JSON 是一篇文章，公众号名取 nickname 字段，link 与 md5 同时写入文章表与向量 metadata。

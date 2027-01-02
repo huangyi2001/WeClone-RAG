@@ -2,8 +2,8 @@
 
 用法::
 
-    python3 -m app.cli rag_query "金渐成怎么看财富"
-    python3 -m app.cli rag_query "金渐成怎么看财富" -k 3 -c 3
+    python3 -m app.cli rag_query "怎么看财富"
+    python3 -m app.cli rag_query "怎么看财富" -k 3 -c 3
 
 参数 ``query`` 为必填的检索文本，``--top-k / -k`` 指定返回条数（默认 5，范围 1-50），
 ``--context / -c`` 指定每条命中附带的原文上下文行数（上下各 N 行，默认 3，0 表示不附带）。

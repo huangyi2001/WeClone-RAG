@@ -2,8 +2,8 @@
 
 用法::
 
-    PYTHONPATH=backend python3 -m app.cli chat --user demo "金渐成" "你怎么看黄金？"
-    PYTHONPATH=backend python3 -m app.cli chat --user demo --thread-id <thread_id> "金渐成" "那白银呢？"
+    PYTHONPATH=backend python3 -m app.cli chat --user demo "nickname" "你怎么看黄金？"
+    PYTHONPATH=backend python3 -m app.cli chat --user demo --thread-id <thread_id> "nickname" "那白银呢？"
 """
 
 from __future__ import annotations
