@@ -8,7 +8,11 @@ import type {
   UserInfo,
 } from '@/types/chat'
 
-const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? ''
+function normalizeBase(value: string | undefined): string {
+  return (value ?? '').trim().replace(/\/+$/, '')
+}
+
+const API_BASE = normalizeBase(import.meta.env.VITE_API_BASE)
 
 const ACCESS_KEY = 'weclone.access_token'
 const REFRESH_KEY = 'weclone.refresh_token'

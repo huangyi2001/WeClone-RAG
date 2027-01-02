@@ -22,6 +22,17 @@
 
 复制 `.env.example` 为项目根目录的 `.env` 后按需修改（`.env` 不入库；环境变量优先于 `.env`）：
 
+### 前端请求地址
+
+前端后端地址不写死在代码里，由 `frontend/` 下的环境变量文件控制（参考 `frontend/.env.example`，可复制为 `frontend/.env.local` 覆盖，`.env.local` 不入库）：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `VITE_API_BASE` | 空 | 浏览器请求前缀。留空表示同源请求 `/api/v1/...`（开发时走 Vite 代理，部署时由 Nginx 转发）；前后端不同域名时填后端地址，如 `https://api.example.com`（末尾斜杠会自动去掉） |
+| `VITE_PROXY_TARGET` | `http://127.0.0.1:8000` | 仅开发服务器（`npm run dev`）生效，`/api` 代理的后端地址；也可用同名环境变量临时覆盖 |
+
+`VITE_API_BASE` 是构建时注入的，修改后需重新执行 `npm run build`。
+
 ## 部署方式
 
 ### 本地开发
@@ -55,7 +66,7 @@
    npm run dev
    ```
 
-   - 访问 http://127.0.0.1:5173（`/api` 已代理到 `http://127.0.0.1:8000`，请先启动后端）
+   - 访问 http://127.0.0.1:5173（`/api` 已代理到 `http://127.0.0.1:8000`，请先启动后端；后端端口不同时在 `frontend/.env.local` 设置 `VITE_PROXY_TARGET=http://127.0.0.1:端口`）
 
 
 5. 数据与备份：`data/`（SQLite 文件、LanceDB 目录）与 `.env` 需挂载到持久化磁盘并纳入备份；内置 LanceDB 向量表可通过 `python3 -m app.cli optimize` 合并碎片。
