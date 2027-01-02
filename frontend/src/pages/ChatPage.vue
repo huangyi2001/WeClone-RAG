@@ -201,11 +201,21 @@ async function handleSend(text: string): Promise<void> {
     await followChatStream(
       started.stream_id,
       {
-        onStatus: (message) => {
+        onStatus: (message, data) => {
           const target = currentAssistant()
-          if (target) {
-            target.status = message
+          if (!target) {
+            return
           }
+          if (data.stage === 'queued') {
+            const position = typeof data.position === 'number' ? data.position : 0
+            target.status =
+              message ||
+              (position > 0
+                ? `当前排队第 ${position} 位，请稍候…`
+                : '当前排队人数较多，请稍候…')
+            return
+          }
+          target.status = message
         },
         onDelta: (chunk) => {
           const target = currentAssistant()
@@ -261,7 +271,10 @@ async function handleSend(text: string): Promise<void> {
       controller.signal,
     )
   } catch (error) {
-    const message = errorMessage(error, '发送失败，请稍后重试')
+    const message =
+      error instanceof ApiError && error.status === 429
+        ? error.message || '当前对话人数较多，请稍后重试'
+        : errorMessage(error, '发送失败，请稍后重试')
     const target = currentAssistant()
     if (target) {
       target.streaming = false
@@ -271,7 +284,11 @@ async function handleSend(text: string): Promise<void> {
     if (error instanceof ApiError && error.code === 'conversation_not_found') {
       activeThreadId.value = null
     }
-    MessagePlugin.error(message)
+    if (error instanceof ApiError && error.status === 429) {
+      MessagePlugin.warning(message)
+    } else {
+      MessagePlugin.error(message)
+    }
   } finally {
     streaming.value = false
     currentStreamId.value = null
