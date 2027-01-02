@@ -1,120 +1,91 @@
-"""ingest 命令：把 Markdown 切块并向量化写入 LanceDB。
+"""ingest 命令：从 JSONL 导入文章到 articles 表并向量化写入 LanceDB。
 
 用法::
 
-    PYTHONPATH=backend python3 -m app.cli ingest "/path/to/xxx.md"
-    PYTHONPATH=backend python3 -m app.cli ingest "/path/to/markdown_dir"
-    PYTHONPATH=backend python3 -m app.cli ingest "/path/to/markdown_dir" --success-dir /path/to/success
+    python3 -m app.cli ingest "/path/to/[金渐成](20270102).jsonl"
+    python3 -m app.cli ingest "/path/to/jsonl_dir"
 
-参数 ``md_path`` 可传单个文件或目录，``--batch-size`` 指定每批请求的文本条数。
-公众号名（account）直接取文件名去掉 ``.md`` 后缀，不从作者行正则匹配。
-目录模式会递归处理所有 ``.md`` 文件，成功一个移动一个到 ``<目录>/success``，
-中断后重跑即可继续。
+一行 JSON 是一篇文章，公众号名取 nickname 字段，link 与 md5 同时写入文章表与向量 metadata。
+导入前会检查文章表与向量库中是否已存在同一篇文章（按 md5、原文链接或公众号标题时间匹配），
+已存在的文章不会重复插入，已有向量记录的文章不会重复向量化，可重复运行。
+参数可传单个 JSONL 文件或目录（目录递归处理所有 .jsonl）。
 """
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import typer
 
 from app.cli import cli
-from app.rag.embedding import EmbeddingError
-from app.services.ingest_service import DirectoryIngestResult, IngestResult, IngestService
+from app.core.db import ensure_tables
+from app.services.ingest_service import IngestResult, IngestService
+from app.utils import iter_jsonl_files
 
 
 def _echo_progress(done: int, total: int) -> None:
-    """打印当前文件的向量化进度。"""
-    typer.echo(f"  向量化进度 {done}/{total}")
+    """打印当前 JSONL 记录的处理进度。"""
+    typer.echo(f"  处理进度 {done}/{total}")
 
 
 def _echo_result(result: IngestResult) -> None:
-    """打印单文件入库结果摘要。"""
-    typer.echo(f"来源文件 : {result.source}")
-    typer.echo(f"切块数量 : {result.chunks}")
-    typer.echo(f"请求批次 : {result.batches}")
-    typer.echo(f"目标表   : {result.table}")
-    typer.echo(f"表内总数 : {result.total}")
+    """打印单个 JSONL 入库结果摘要。"""
+    typer.echo(f"文件     : {result.file}")
+    typer.echo(f"记录总数 : {result.total}")
+    typer.echo(f"文章     : 新增 {result.inserted_articles} | 跳过 {result.skipped_articles}")
+    typer.echo(
+        f"向量     : 向量化 {result.vectorized_articles} 篇 | 跳过 {result.skipped_vector_articles} 篇"
+    )
+    typer.echo(f"新增向量块: {result.chunks} | 请求批次: {result.batches}")
+    typer.echo(f"表内总数 : 向量 {result.table_total} | 文章 {result.article_total}")
+    if result.failed:
+        typer.echo(f"失败记录 : {len(result.failed)}")
+        for line_no, title, error in result.failed:
+            typer.echo(f"  第 {line_no} 行《{title}》: {error}", err=True)
 
 
-def _echo_directory_result(result: DirectoryIngestResult) -> None:
-    """打印目录批量入库结果摘要。"""
-    typer.echo(f"处理目录 : {result.directory}")
-    typer.echo(f"待处理文件: {result.files_found} | 成功: {result.files_succeeded} | 失败: {len(result.failed)}")
-    typer.echo(f"成功文件目录: {result.success_dir}")
-    typer.echo(f"新增切块 : {result.chunks}")
-    typer.echo(f"目标表   : {result.table}")
-    typer.echo(f"表内总数 : {result.total}")
-    for relative, error in result.failed:
-        typer.echo(f"失败文件保留在原目录待重试: {relative} -> {error}", err=True)
+async def _run_files(files: list[Path], batch_size: int | None) -> bool:
+    """依次导入所有 JSONL 文件，返回是否存在失败记录。"""
+    await ensure_tables()
+    service = IngestService(batch_size=batch_size)
+    failed = 0
+    for index, path in enumerate(files, start=1):
+        if len(files) > 1:
+            typer.echo(f"[{index}/{len(files)}] 开始导入: {path}")
+        else:
+            typer.echo(f"开始导入: {path}")
+        result = await service.ingest_jsonl(path, progress=_echo_progress)
+        _echo_result(result)
+        failed += len(result.failed)
+    return failed > 0
 
 
 @cli.command()
 def ingest(
-    md_path: Path = typer.Argument(
+    jsonl_path: Path = typer.Argument(
         ...,
         exists=True,
         file_okay=True,
         dir_okay=True,
         readable=True,
-        help="要向量化的 Markdown 文件或目录路径",
+        help="要导入的 JSONL 文件或目录路径",
     ),
     batch_size: int | None = typer.Option(
         None, "--batch-size", min=1, help="每批请求向量接口的文本条数，默认取配置"
     ),
-    success_dir: Path | None = typer.Option(
-        None,
-        "--success-dir",
-        help="目录模式下成功文件移动到的目录，默认是 <目录>/success",
-    ),
 ) -> None:
-    """切块 Markdown、调用腾讯云向量接口并写入 LanceDB，支持文件或目录。"""
-    service = IngestService(batch_size=batch_size)
-    if md_path.is_dir():
-        _ingest_directory(service, md_path, success_dir)
-        return
-
-    if success_dir is not None:
-        typer.echo("--success-dir 仅支持目录模式", err=True)
-        raise typer.Exit(code=1)
-
-    typer.echo(f"开始处理: {md_path}")
+    """从 JSONL 导入文章（一行一篇）：缺失的写入文章表并向量化，已存在的跳过不重复处理。"""
     try:
-        result = service.ingest_markdown(md_path, progress=_echo_progress)
-    except (EmbeddingError, ValueError, OSError) as exc:
-        typer.echo(f"入库失败: {exc}", err=True)
+        files = iter_jsonl_files(jsonl_path)
+        if not files:
+            typer.echo(f"目录中没有 JSONL 文件: {jsonl_path}")
+            return
+        has_failed = asyncio.run(_run_files(files, batch_size))
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        typer.echo(f"导入失败: {exc}", err=True)
         raise typer.Exit(code=1) from exc
-    _echo_result(result)
-
-
-def _ingest_directory(
-    service: IngestService,
-    directory: Path,
-    success_dir: Path | None,
-) -> None:
-    """执行目录模式入库，打印逐文件进度与汇总，有失败时以非零码退出。"""
-    root = directory.expanduser().resolve()
-    total_files = len(service.list_markdown_files(root, success_dir=success_dir))
-    if total_files == 0:
-        typer.echo(f"目录中没有待处理的 Markdown 文件: {root}")
-        return
-
-    def on_file_start(path: Path, index: int, total: int) -> None:
-        """打印当前处理的文件序号与相对路径。"""
-        typer.echo(f"[{index}/{total}] 处理文件: {path.relative_to(root)}")
-
-    typer.echo(f"开始处理目录: {root}（共 {total_files} 个文件）")
-    try:
-        result = service.ingest_directory(
-            root,
-            success_dir=success_dir,
-            on_file_start=on_file_start,
-            progress=_echo_progress,
-        )
-    except (NotADirectoryError, OSError) as exc:
-        typer.echo(f"目录处理失败: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
-
-    _echo_directory_result(result)
-    if result.failed:
+    if has_failed:
         raise typer.Exit(code=1)

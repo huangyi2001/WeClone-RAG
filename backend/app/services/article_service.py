@@ -1,67 +1,29 @@
-"""公众号文章服务：从 Markdown 导入完整文章到 articles 表，并提供查询。
-
-支持单文件与目录批量导入（目录模式成功后移动到 success 目录，失败留在原地），
-以及按公众号查询最近文章、按标题获取完整文章。
-"""
+"""公众号文章服务：维护 articles 表中的文章记录，并提供按标题、公众号查询。"""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
 from datetime import datetime
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Configuration, get_configuration
-from app.core.db import get_session_factory
 from app.models import Article
-from app.utils import MarkdownChunker, iter_markdown_files, move_to_success, resolve_success_dir
+from app.utils import JsonlArticle
 
 __all__ = [
-    "ArticleDirectoryResult",
-    "ArticleImportResult",
     "ArticleService",
-    "SUCCESS_DIR_NAME",
     "TITLE_WRAPPERS",
     "normalize_title",
     "parse_published_at",
 ]
 
 SOURCE_TZ = ZoneInfo("Asia/Shanghai")
-SUCCESS_DIR_NAME = "success_articles"
 TITLE_WRAPPERS = "《》〈〉<>「」『』“”\"'‘’"
-
-FileStartCallback = Callable[[Path, int, int], None]
-
-
-@dataclass(frozen=True, slots=True)
-class ArticleImportResult:
-    """单个 Markdown 文件导入文章表的结果统计。"""
-
-    source: str
-    parsed: int
-    inserted: int
-    updated: int
-    removed: int
-    total: int
-
-
-@dataclass(frozen=True, slots=True)
-class ArticleDirectoryResult:
-    """目录批量导入文章表的结果统计，failed 为 (相对路径, 错误) 列表。"""
-
-    directory: str
-    success_dir: str
-    files_found: int
-    files_succeeded: int
-    failed: list[tuple[str, str]]
-    inserted: int
-    updated: int
-    total: int
 
 
 def parse_published_at(value: str) -> datetime | None:
@@ -73,127 +35,107 @@ def parse_published_at(value: str) -> datetime | None:
 
 
 class ArticleService:
-    """文章表读写：导入、按标题与公众号查询、取最近文章。"""
+    """文章表读写：判重插入、回填 link / md5、按标题与公众号查询。"""
 
     def __init__(self, *, settings: Configuration | None = None) -> None:
-        """读取配置，供目录批量导入时创建会话使用。"""
+        """读取运行时配置。"""
         self.settings = settings or get_configuration()
 
-    def list_markdown_files(
-        self,
-        directory: str | Path,
-        *,
-        success_dir: str | Path | None = None,
-    ) -> list[Path]:
-        """递归列出待处理的 Markdown 文件，跳过 success_articles 目录与隐藏目录。"""
-        root = Path(directory).expanduser().resolve()
-        if not root.is_dir():
-            raise NotADirectoryError(f"目录不存在: {root}")
-        done_dir = resolve_success_dir(root, success_dir, default_name=SUCCESS_DIR_NAME)
-        return iter_markdown_files(root, exclude_dirs=[done_dir])
-
-    async def import_markdown(
+    async def find_existing(
         self,
         session: AsyncSession,
-        md_path: str | Path,
         *,
-        source: str | None = None,
-    ) -> ArticleImportResult:
-        """解析 Markdown 并把完整文章写入 articles 表，同来源旧记录先删除。"""
-        articles = MarkdownChunker(md_path).articles()
-        source_name = source or Path(md_path).expanduser().name
-        old_rows = (
-            await session.execute(select(Article).where(Article.source == source_name))
-        ).scalars().all()
-        removed = len(old_rows)
-        for row in old_rows:
-            await session.delete(row)
-        await session.flush()
+        md5: str = "",
+        link: str = "",
+        account: str = "",
+        title: str = "",
+        published_at: datetime | None = None,
+    ) -> Article | None:
+        """按 md5、原文链接或公众号标题发布时间查找已存在的文章。"""
+        conditions = []
+        if md5:
+            conditions.append(Article.md5 == md5)
+        if link:
+            conditions.append(Article.link == link)
+        if account and title:
+            identity = [Article.account == account, Article.title == title]
+            identity.append(
+                Article.published_at.is_(None)
+                if published_at is None
+                else Article.published_at == published_at
+            )
+            conditions.append(and_(*identity))
+        if not conditions:
+            return None
+        stmt = select(Article).where(or_(*conditions)).limit(1)
+        return (await session.execute(stmt)).scalars().first()
 
-        inserted = 0
-        updated = 0
-        try:
-            for item in articles:
-                published_at = parse_published_at(item.time)
-                existing = await self._find_by_key(session, item.account, item.title, published_at)
-                if existing is None:
-                    session.add(
-                        Article(
-                            account=item.account,
-                            title=item.title,
-                            author=item.author,
-                            published_at=published_at,
-                            content=item.content,
-                            source=source_name,
-                        )
-                    )
-                    inserted += 1
-                    continue
-                existing.author = item.author
-                existing.content = item.content
-                existing.source = source_name
-                updated += 1
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            raise
-
-        return ArticleImportResult(
-            source=source_name,
-            parsed=len(articles),
-            inserted=inserted,
-            updated=updated,
-            removed=removed,
-            total=await self.count(session),
-        )
-
-    async def import_directory(
+    async def create_if_absent(
         self,
-        directory: str | Path,
+        session: AsyncSession,
+        article: JsonlArticle,
         *,
-        success_dir: str | Path | None = None,
-        session_factory: async_sessionmaker[AsyncSession] | None = None,
-        on_file_start: FileStartCallback | None = None,
-    ) -> ArticleDirectoryResult:
-        """批量导入目录下的 Markdown，成功文件移动到 success 目录，失败文件留在原目录。"""
-        root = Path(directory).expanduser().resolve()
-        if not root.is_dir():
-            raise NotADirectoryError(f"目录不存在: {root}")
-        done_dir = resolve_success_dir(root, success_dir, default_name=SUCCESS_DIR_NAME)
-        files = self.list_markdown_files(root, success_dir=done_dir)
-        factory = session_factory or get_session_factory()
-
-        succeeded = 0
-        failed: list[tuple[str, str]] = []
-        inserted = 0
-        updated = 0
-        for index, path in enumerate(files, start=1):
-            relative = path.relative_to(root)
-            if on_file_start is not None:
-                on_file_start(path, index, len(files))
-            try:
-                async with factory() as session:
-                    result = await self.import_markdown(session, path)
-                move_to_success(path, root, done_dir)
-            except Exception as exc:
-                failed.append((str(relative), f"{type(exc).__name__}: {exc}"))
-                continue
-            succeeded += 1
-            inserted += result.inserted
-            updated += result.updated
-
-        async with factory() as session:
-            total = await self.count(session)
-        return ArticleDirectoryResult(
-            directory=str(root),
-            success_dir=str(done_dir),
-            files_found=len(files),
-            files_succeeded=succeeded,
-            failed=failed,
-            inserted=inserted,
-            updated=updated,
-            total=total,
+        source: str,
+    ) -> bool:
+        """文章不存在时插入 articles 表，已存在或唯一键冲突时返回 False。"""
+        published_at = parse_published_at(article.time)
+        existing = await self.find_existing(
+            session,
+            md5=article.md5,
+            link=article.link,
+            account=article.account,
+            title=article.title,
+            published_at=published_at,
         )
+        if existing is not None:
+            return False
+        session.add(
+            Article(
+                account=article.account,
+                title=article.title,
+                author=article.author,
+                published_at=published_at,
+                content=article.content,
+                source=source,
+                link=article.link,
+                md5=article.md5,
+            )
+        )
+        try:
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
+            return False
+        return True
+
+    async def backfill_metadata(
+        self,
+        session: AsyncSession,
+        articles: Sequence[JsonlArticle],
+    ) -> int:
+        """按公众号、标题与发布时间为已有文章回填 link / md5，返回更新条数。"""
+        updated = 0
+        for article in articles:
+            published_at = parse_published_at(article.time)
+            stmt = select(Article).where(Article.title == article.title)
+            if article.account:
+                stmt = stmt.where(Article.account == article.account)
+            stmt = stmt.where(
+                Article.published_at.is_(None)
+                if published_at is None
+                else Article.published_at == published_at
+            )
+            row = (await session.execute(stmt.limit(1))).scalars().first()
+            if row is None:
+                continue
+            if row.link == article.link and row.md5 == article.md5:
+                continue
+            row.link = article.link
+            row.md5 = article.md5
+            updated += 1
+        if updated:
+            await session.commit()
+        return updated
 
     async def list_recent(
         self,
@@ -272,21 +214,6 @@ class ArticleService:
         """返回文章表中出现过的全部公众号名称。"""
         stmt = select(Article.account).distinct().order_by(Article.account)
         return list((await session.execute(stmt)).scalars().all())
-
-    @staticmethod
-    async def _find_by_key(
-        session: AsyncSession,
-        account: str,
-        title: str,
-        published_at: datetime | None,
-    ) -> Article | None:
-        """按 (公众号, 标题, 发布时间) 查找已存在的文章记录。"""
-        stmt = select(Article).where(Article.account == account, Article.title == title)
-        if published_at is None:
-            stmt = stmt.where(Article.published_at.is_(None))
-        else:
-            stmt = stmt.where(Article.published_at == published_at)
-        return (await session.execute(stmt)).scalars().first()
 
 
 def normalize_title(title: str) -> str:

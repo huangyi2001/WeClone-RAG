@@ -127,3 +127,13 @@ def test_create_user_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         assert security.verify_password("secret789", by_name["carol"].hashed_password)
     finally:
         _reset_caches()
+
+def test_help_lists_merged_ingest_and_backfill() -> None:
+    """校验 help 列出合并后的 ingest 与回填命令，不再有旧 ingest_articles。"""
+    result = runner.invoke(cli, ["help"])
+    print(result.output)
+    assert result.exit_code == 0
+    assert "ingest" in result.output
+    assert "ingest_articles" not in result.output
+    assert "backfill_metadata" in result.output
+

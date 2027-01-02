@@ -1,4 +1,4 @@
-"""公众号文章表：保存每篇 Markdown 文章的标题、公众号、时间与完整正文。"""
+"""公众号文章表：保存每篇文章的标题、公众号、时间、完整正文、原文链接与 md5。"""
 
 from __future__ import annotations
 
@@ -29,3 +29,5 @@ class Article(Base, TimestampMixin):
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     content: Mapped[str] = mapped_column(Text)
     source: Mapped[str] = mapped_column(String(255), default="", index=True)
+    link: Mapped[str] = mapped_column(String(1024), default="", server_default="")
+    md5: Mapped[str] = mapped_column(String(64), default="", server_default="", index=True)

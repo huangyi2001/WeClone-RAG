@@ -1,6 +1,6 @@
 """LanceDB 向量库封装：建表、按来源写入、删除、统计与相似度检索。
 
-``kb_chunks`` 表字段：id、vector、text、title、account、author、time、source、chunk_index。
+``kb_chunks`` 表字段：id、vector、text、title、account、author、time、source、chunk_index、link、md5。
 向量维度由 ``EMBEDDING_DIMENSION`` 决定，已存在的表维度不一致时直接报错。
 """
 
@@ -41,6 +41,8 @@ class VectorRecord:
     time: str = ""
     source: str = ""
     chunk_index: int = 0
+    link: str = ""
+    md5: str = ""
 
     def to_row(self) -> dict[str, Any]:
         """转成 LanceDB 写入用的字典。"""
@@ -54,6 +56,8 @@ class VectorRecord:
             "time": self.time,
             "source": self.source,
             "chunk_index": self.chunk_index,
+            "link": self.link,
+            "md5": self.md5,
         }
 
 
@@ -114,11 +118,13 @@ class LanceVectorStore:
                 pa.field("time", pa.string()),
                 pa.field("source", pa.string()),
                 pa.field("chunk_index", pa.int64()),
+                pa.field("link", pa.string()),
+                pa.field("md5", pa.string()),
             ]
         )
 
     def ensure_table(self, *, overwrite: bool = False) -> Any:
-        """确保表存在、维度一致且含 account 列；overwrite 为 True 时重建空表。"""
+        """确保表存在、维度一致且含 account / link / md5 列；overwrite 为 True 时重建空表。"""
         if overwrite or not self.db.table_exists([self.table_name]):
             return self.db.create_table(self.table_name, schema=self.schema(), mode="overwrite")
         table = self.db.open_table(self.table_name)
@@ -127,15 +133,90 @@ class LanceVectorStore:
             raise ValueError(
                 f"LanceDB 表 {self.table_name} 的向量维度为 {actual}，与配置的 {self.dimension} 不一致，请先删除旧表或更换表名"
             )
-        if "account" not in table.schema.names:
-            table.add_columns(pa.field("account", pa.string()))
+        names = set(table.schema.names)
+        missing = [
+            pa.field(name, pa.string())
+            for name in ("account", "link", "md5")
+            if name not in names
+        ]
+        if missing:
+            table.add_columns(missing)
             table = self.db.open_table(self.table_name)
         return table
 
     def delete_source(self, source: str) -> None:
-        """删除某个来源（文件名）的全部旧记录。"""
+        """删除某个来源的全部旧记录。"""
         table = self.ensure_table()
         table.delete(f"source = '{_escape_filter(source)}'")
+
+    def delete_md5(self, md5: str) -> None:
+        """删除指定 md5 文章的全部向量记录。"""
+        if not md5:
+            return
+        table = self.ensure_table()
+        table.delete(f"md5 = '{_escape_filter(md5)}'")
+
+    def article_exists(
+        self,
+        *,
+        md5: str = "",
+        link: str = "",
+        account: str = "",
+        title: str = "",
+        time: str = "",
+    ) -> bool:
+        """判断同一篇文章是否已有向量记录，依次按 md5、链接与公众号标题时间匹配。"""
+        if not self.exists():
+            return False
+        table = self.ensure_table()
+        clauses: list[str] = []
+        if md5:
+            clauses.append(f"md5 = '{_escape_filter(md5)}'")
+        if link:
+            clauses.append(f"link = '{_escape_filter(link)}'")
+        if title and time:
+            identity = (
+                f"title = '{_escape_filter(title)}' AND time = '{_escape_filter(time)}'"
+            )
+            if account:
+                identity += (
+                    f" AND (account = '{_escape_filter(account)}'"
+                    " OR account IS NULL OR account = '')"
+                )
+            clauses.append(f"({identity})")
+        if not clauses:
+            return False
+        return int(table.count_rows(filter=" OR ".join(clauses))) > 0
+
+    def backfill_article_metadata(
+        self,
+        *,
+        md5: str,
+        link: str,
+        account: str,
+        title: str,
+        time: str,
+    ) -> int:
+        """按公众号、标题与时间为已有向量记录补齐 link、md5 和空账号，返回更新条数。"""
+        if not title or not time or not (md5 or link):
+            return 0
+        table = self.ensure_table()
+        where = (
+            f"title = '{_escape_filter(title)}' AND time = '{_escape_filter(time)}'"
+        )
+        if account:
+            where += (
+                f" AND (account = '{_escape_filter(account)}'"
+                " OR account IS NULL OR account = '')"
+            )
+        matched = int(table.count_rows(filter=where))
+        if matched == 0:
+            return 0
+        values = {"link": link, "md5": md5}
+        if account:
+            values["account"] = account
+        table.update(where=where, values=values)
+        return matched
 
     def add_records(self, records: Sequence[VectorRecord]) -> int:
         """向表中追加记录，返回追加条数。"""

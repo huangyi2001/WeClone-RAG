@@ -24,28 +24,55 @@ from app.config import Configuration
 from app.core.chat_model import LLMError, create_chat_model, invoke_structured, invoke_text
 from app.core.exceptions import NotFoundError
 from app.models import Article, Base, BloggerStyle
-from app.services.article_service import ArticleImportResult, ArticleService, parse_published_at
+from app.services.article_service import ArticleService, parse_published_at
+from app.utils import JsonlArticle, parse_jsonl_article
 from app.services.style_service import StyleService
 
-SYNTHETIC_MD = """# 第一篇
-*原创 金不换 金渐成 2022年11月05日 21:42*
-第一段正文
-第二段正文
+SYNTHETIC_RECORDS: list[dict[str, str]] = [
+    {
+        "md5": "md5-first",
+        "title": "第一篇",
+        "author": "金不换",
+        "nickname": "金渐成",
+        "link": "https://example.test/1",
+        "publish_time": "2022年11月05日 21:42",
+        "markdown": "# 第一篇\n\n*原创 金不换 金渐成 2022年11月05日 21:42*\n\n第一段正文\n第二段正文\n",
+    },
+    {
+        "md5": "md5-second",
+        "title": "第二篇",
+        "author": "天玑",
+        "nickname": "金渐成",
+        "link": "https://example.test/2",
+        "publish_time": "2024-10-22 21:12",
+        "markdown": "# 第二篇\n\n*天玑 金渐成 2024-10-22 21:12*\n\n只有一段正文\n",
+    },
+    {
+        "md5": "md5-third",
+        "title": "第三篇",
+        "author": "金渐成",
+        "nickname": "金渐成",
+        "link": "https://example.test/3",
+        "publish_time": "2025年10月02日 07:27",
+        "markdown": "# 第三篇\n\n*金渐成 2025年10月02日 07:27*\n\n第三篇正文\n",
+    },
+    {
+        "md5": "md5-other",
+        "title": "其他篇",
+        "author": "甲",
+        "nickname": "其他号",
+        "link": "https://example.test/4",
+        "publish_time": "2025年01月01日 10:00",
+        "markdown": "# 其他篇\n\n*原创 甲 其他号 2025年01月01日 10:00*\n\n其他公众号正文\n",
+    },
+]
 
----
-> 评论甲
-> 评论乙
----
-# 第二篇
-*天玑 金渐成 2024-10-22 21:12*
-只有一段正文
-# 第三篇
-*金渐成 2025-10-02 07:27*
-第三篇正文
-# 其他篇
-*原创 甲 其他号 2025-01-01 10:00*
-其他公众号正文
-"""
+
+def _synthetic_articles() -> list[JsonlArticle]:
+    """把合成 JSON 记录解析成文章对象列表。"""
+    return [
+        parse_jsonl_article(record, source="金渐成.jsonl") for record in SYNTHETIC_RECORDS
+    ]
 
 
 class FakeLLM:
@@ -92,29 +119,6 @@ class FakeLLM:
         return _Structured()
 
 
-class _FailingArticleService(ArticleService):
-    """导入 bad.md 时抛错，用于验证失败文件保留且不影响其他文件。"""
-
-    async def import_markdown(
-        self,
-        session: AsyncSession,
-        md_path: str | Path,
-        *,
-        source: str | None = None,
-    ) -> ArticleImportResult:
-        """对 bad.md 模拟解析失败，其余文件正常导入。"""
-        if Path(md_path).name == "bad.md":
-            raise RuntimeError("模拟解析失败")
-        return await super().import_markdown(session, md_path, source=source)
-
-
-def _write(path: Path, content: str) -> Path:
-    """把 Markdown 内容写入指定路径并返回路径。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
-    return path
-
-
 async def _create_factory() -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
     """创建内存 SQLite 引擎并初始化数据表，返回引擎与会话工厂。"""
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=StaticPool)
@@ -123,86 +127,92 @@ async def _create_factory() -> tuple[AsyncEngine, async_sessionmaker[AsyncSessio
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 
-async def _article_flow(tmp_path: Path) -> None:
-    """跑通 Markdown 文章导入、按公众号与标题查询、重复导入覆盖。"""
+async def _article_flow() -> None:
+    """跑通 JSONL 文章插入、按公众号与标题查询、重复插入跳过与元数据回填。"""
     engine, factory = await _create_factory()
     try:
         service = ArticleService()
-        md = _write(tmp_path / "金渐成.md", SYNTHETIC_MD)
+        articles = _synthetic_articles()
         async with factory() as session:
-            result = await service.import_markdown(session, md)
-            print("单文件导入:", result)
-            assert result.source == "金渐成.md"
-            assert result.parsed == 4 and result.inserted == 4 and result.removed == 0
-            assert result.total == 4
+            inserted = [
+                await service.create_if_absent(session, article, source="金渐成.jsonl")
+                for article in articles
+            ]
+            print("首次插入:", inserted)
+            assert inserted == [True, True, True, True]
+            assert await service.count(session) == 4
 
             rows = await service.search(session, account="金渐成")
-            assert [row.title for row in rows] == ["第三篇", "其他篇", "第二篇", "第一篇"]
+            assert [row.title for row in rows] == ["第三篇", "第二篇", "第一篇"]
             assert all(row.account == "金渐成" for row in rows)
             by_title = await service.search(session, title="第二")
             assert [row.title for row in by_title] == ["第二篇"]
 
             first = next(row for row in rows if row.title == "第一篇")
-            print("第一篇:", first.account, first.author, first.published_at, repr(first.content))
+            print("第一篇:", first.account, first.author, first.published_at, first.link, first.md5)
             assert first.account == "金渐成" and first.author == "金不换"
             assert first.content == "第一段正文\n第二段正文"
-            assert "评论" not in first.content
+            assert first.link == "https://example.test/1" and first.md5 == "md5-first"
             assert first.published_at is not None
             assert first.published_at.strftime("%Y-%m-%d %H:%M") == "2022-11-05 21:42"
 
             recent = await service.list_recent(session, "金渐成", limit=2)
-            assert [row.title for row in recent] == ["第三篇", "其他篇"]
-            assert await service.count(session) == 4
-            assert await service.count(session, account="金渐成") == 4
-            assert await service.count(session, account="其他号") == 0
+            assert [row.title for row in recent] == ["第三篇", "第二篇"]
+            assert await service.count(session, account="金渐成") == 3
+            assert await service.count(session, account="其他号") == 1
+            assert await service.count(session, account="不存在的号") == 0
 
-            again = await service.import_markdown(session, md)
-            print("重复导入:", again)
-            assert again.removed == 4 and again.inserted == 4 and again.total == 4
+            again = [
+                await service.create_if_absent(session, article, source="金渐成.jsonl")
+                for article in articles
+            ]
+            print("重复插入:", again)
+            assert again == [False, False, False, False]
             assert await service.count(session) == 4
+
+            by_md5 = await service.find_existing(session, md5="md5-second")
+            assert by_md5 is not None and by_md5.title == "第二篇"
+            by_link = await service.find_existing(session, link="https://example.test/3")
+            assert by_link is not None and by_link.title == "第三篇"
     finally:
         await engine.dispose()
 
 
-def test_article_import_and_queries(tmp_path: Path) -> None:
-    """校验文章导入结果、公众号与标题查询、最近文章排序及重复导入幂等。"""
-    asyncio.run(_article_flow(tmp_path))
+def test_article_import_and_queries() -> None:
+    """校验文章插入与判重、公众号与标题查询、最近文章排序及 md5/link 字段。"""
+    asyncio.run(_article_flow())
 
 
-async def _directory_flow(tmp_path: Path) -> None:
-    """跑通目录导入移动 success、失败保留与重跑跳过。"""
+async def _backfill_article_flow() -> None:
+    """校验文章表按公众号标题时间回填 link 与 md5，且重复执行幂等。"""
     engine, factory = await _create_factory()
     try:
-        docs = tmp_path / "docs"
-        _write(docs / "good.md", SYNTHETIC_MD)
-        _write(docs / "sub" / "bad.md", SYNTHETIC_MD)
-        service = _FailingArticleService()
-        result = await service.import_directory(
-            docs,
-            session_factory=factory,
-            on_file_start=lambda path, index, total: print(f"[{index}/{total}] {path.name}"),
-        )
-        print("目录导入:", result)
-        assert result.files_found == 2 and result.files_succeeded == 1
-        assert len(result.failed) == 1 and result.failed[0][0] == "sub/bad.md"
-        assert (docs / "success_articles" / "good.md").is_file()
-        assert not (docs / "good.md").exists()
-        assert (docs / "sub" / "bad.md").is_file()
-
-        rerun = await ArticleService().import_directory(docs, session_factory=factory)
-        print("重跑目录:", rerun)
-        assert rerun.files_found == 1 and rerun.failed == []
-        assert (docs / "success_articles" / "sub" / "bad.md").is_file()
-
-        final = await ArticleService().import_directory(docs, session_factory=factory)
-        assert final.files_found == 0
+        service = ArticleService()
+        article = _synthetic_articles()[0]
+        async with factory() as session:
+            session.add(
+                Article(
+                    account="金渐成",
+                    title=article.title,
+                    author=article.author,
+                    published_at=parse_published_at(article.time),
+                    content=article.content,
+                    source="old.md",
+                )
+            )
+            await session.commit()
+            updated = await service.backfill_metadata(session, [article])
+            assert updated == 1
+            row = (await session.execute(select(Article))).scalars().one()
+            assert row.link == article.link and row.md5 == article.md5
+            assert await service.backfill_metadata(session, [article]) == 0
     finally:
         await engine.dispose()
 
 
-def test_directory_import_moves_and_keeps_failed(tmp_path: Path) -> None:
-    """校验目录导入的成功移动、失败保留与断点续跑。"""
-    asyncio.run(_directory_flow(tmp_path))
+def test_backfill_article_metadata() -> None:
+    """校验已有文章回填 link 与 md5。"""
+    asyncio.run(_backfill_article_flow())
 
 
 def test_parse_published_at() -> None:
