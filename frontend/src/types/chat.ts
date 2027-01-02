@@ -46,6 +46,7 @@ export interface RagHit {
   distance: number
   before?: string[]
   after?: string[]
+  link: string
 }
 
 export interface ArticleRef {

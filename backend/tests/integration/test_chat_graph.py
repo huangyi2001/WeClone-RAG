@@ -196,6 +196,7 @@ def _sample_rag_hits() -> list[RagHit]:
             source="a.md",
             chunk_index=1,
             distance=0.12,
+            link="https://mp.weixin.qq.com/s/gold",
         ),
         RagHit(
             id="b.md#2",
@@ -207,6 +208,7 @@ def _sample_rag_hits() -> list[RagHit]:
             source="b.md",
             chunk_index=2,
             distance=0.25,
+            link="https://mp.weixin.qq.com/s/allocate",
         ),
     ]
 
@@ -233,11 +235,13 @@ def _sample_article_rows() -> list[Any]:
             title="黄金的逻辑",
             published_at=base,
             content="黄金的长期逻辑是货币贬值与避险需求，短期波动不改长期趋势。",
+            link="https://mp.weixin.qq.com/s/gold-article",
         ),
         SimpleNamespace(
             title="如何配置",
             published_at=base + timedelta(days=1),
             content="分批建仓，不要追高。",
+            link="https://mp.weixin.qq.com/s/allocate-article",
         ),
     ]
 
@@ -340,6 +344,7 @@ async def _react_flow() -> None:
         assert all(call["success"] for call in result.tool_calls)
         assert result.tool_calls[0]["arguments"] == {"query": "黄金 长期 观点"}
         assert len(result.rag_hits) == 2 and result.rag_hits[0]["id"] == "a.md#1"
+        assert result.rag_hits[0]["link"] == "https://mp.weixin.qq.com/s/gold"
         assert [item["title"] for item in result.articles] == ["黄金的逻辑"]
         assert result.web_results[0]["url"] == "https://example.com/gold"
         assert result.errors == []
@@ -371,7 +376,10 @@ async def _react_flow() -> None:
         assert "黄金的长期逻辑是货币贬值与避险需求。" in joined_tools
         assert "黄金的长期逻辑是货币贬值与避险需求，短期波动不改长期趋势。" in joined_tools
         assert "国际金价昨日冲高后回落" in joined_tools
+        assert "链接：https://mp.weixin.qq.com/s/gold" in joined_tools
+        assert "链接：https://mp.weixin.qq.com/s/gold-article" in joined_tools
         assert "你是金渐成" in second_agent[0].content
+        assert "[文章标题](原文链接)" in second_agent[0].content
         assert [type(item) for item in title_messages] == [SystemMessage, HumanMessage]
         assert "对话标题生成助手" in title_messages[0].content
         assert "现在还能买黄金吗？" in title_messages[1].content

@@ -95,6 +95,7 @@ async def search_articles(title: str, runtime: ToolRuntime[ChatContext]) -> str:
             {
                 "title": row.title,
                 "time": _format_time(row.published_at),
+                "link": row.link,
                 "content": row.content,
             }
             for row in rows

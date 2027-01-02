@@ -17,7 +17,7 @@ Embedder = Callable[[Sequence[str]], list[list[float]]]
 
 @dataclass(frozen=True, slots=True)
 class RagHit:
-    """一条检索命中结果，before / after 为命中行在原文中的上下相邻行。"""
+    """一条检索命中结果，before / after 为命中行在原文中的上下相邻行，link 为原文链接。"""
 
     id: str
     text: str
@@ -30,6 +30,7 @@ class RagHit:
     distance: float
     before: tuple[str, ...] = ()
     after: tuple[str, ...] = ()
+    link: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """转成字典，便于序列化或打印。"""
@@ -45,6 +46,7 @@ class RagHit:
             "distance": self.distance,
             "before": list(self.before),
             "after": list(self.after),
+            "link": self.link,
         }
 
 
@@ -94,6 +96,7 @@ class RagService:
                 source=str(row.get("source", "")),
                 chunk_index=int(row.get("chunk_index", 0)),
                 distance=float(row.get("_distance", 0.0)),
+                link=str(row.get("link") or ""),
             )
             for row in rows
         ]

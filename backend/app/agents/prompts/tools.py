@@ -24,6 +24,7 @@ RAG_RESULT_PROMPT = """RAG 知识库命中 {count} 条片段：
 RAG_EMPTY_PROMPT = "RAG 知识库没有检索到相关内容。"
 RAG_ERROR_PROMPT = "RAG 检索失败：{error}。请视为本次没有检索到内容，可以改用其他工具或直接回答。"
 RAG_HIT_TEMPLATE = """[{index}] {title} | 公众号：{account} | 作者：{author} | 时间：{time}
+链接：{link}
 {before}【命中】{hit}{after}"""
 
 ARTICLES_RESULT_PROMPT = """公众号「{account}」中标题为《{title}》的文章共 {count} 篇（完整全文）：
@@ -32,6 +33,7 @@ ARTICLES_RESULT_PROMPT = """公众号「{account}」中标题为《{title}》的
 ARTICLES_EMPTY_PROMPT = "公众号「{account}」中没有找到标题为《{title}》的文章。请直接使用 RAG 检索到的片段作答，不要猜测或改写标题，也不要再反复尝试其他标题。"
 ARTICLES_ERROR_PROMPT = "获取文章全文失败：{error}。请视为本次没有获取到全文，可直接使用 RAG 检索到的片段作答。"
 ARTICLE_HIT_TEMPLATE = """[{index}]《{title}》（{time}）
+链接：{link}
 {content}"""
 
 WEB_RESULT_PROMPT = """元宝搜索「{query}」返回 {count} 条结果：
@@ -89,7 +91,7 @@ def format_web_results(query: str, results: Sequence[dict[str, Any]]) -> str:
 
 
 def _format_rag_hit(hit: dict[str, Any], index: int) -> str:
-    """把一条 RAG 命中格式化为带标题、公众号、作者、时间及上下各 N 行原文的片段，命中行以标记区分。"""
+    """把一条 RAG 命中格式化为带标题、链接、公众号、作者、时间及上下各 N 行原文的片段，命中行以标记区分。"""
     before = "\n".join(
         _truncate_line(str(line), MAX_RAG_CONTEXT_CHARS)
         for line in hit.get("before") or ()
@@ -104,6 +106,7 @@ def _format_rag_hit(hit: dict[str, Any], index: int) -> str:
         account=str(hit.get("account") or "").strip() or "未标注",
         author=str(hit.get("author") or "").strip() or "未标注",
         time=str(hit.get("time") or "").strip() or "未知时间",
+        link=str(hit.get("link") or "").strip() or "无链接",
         before=f"{before}\n" if before else "",
         hit=_truncate(str(hit.get("text") or ""), MAX_RAG_CHARS),
         after=f"\n{after}" if after else "",
@@ -111,11 +114,12 @@ def _format_rag_hit(hit: dict[str, Any], index: int) -> str:
 
 
 def _format_article(article: dict[str, Any], index: int) -> str:
-    """把一篇公众号文章格式化为带标题与时间的完整全文，不截断正文。"""
+    """把一篇公众号文章格式化为带标题、链接与时间的完整全文，不截断正文。"""
     return ARTICLE_HIT_TEMPLATE.format(
         index=index,
         title=str(article.get("title") or "").strip() or "（无标题）",
         time=str(article.get("time") or "").strip() or "未知时间",
+        link=str(article.get("link") or "").strip() or "无链接",
         content=str(article.get("content") or ""),
     )
 

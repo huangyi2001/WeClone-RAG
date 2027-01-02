@@ -30,6 +30,7 @@ def _build_store(tmp_path: Path) -> LanceVectorStore:
                 time="2026-01-01 08:00",
                 source="a.md",
                 chunk_index=index,
+                link="https://mp.weixin.qq.com/s/article-a",
             )
         )
     for index in range(8, 11):
@@ -44,6 +45,7 @@ def _build_store(tmp_path: Path) -> LanceVectorStore:
                 time="2026-01-02 08:00",
                 source="a.md",
                 chunk_index=index,
+                link="https://mp.weixin.qq.com/s/article-b",
             )
         )
     store.add_records(records)
@@ -70,13 +72,17 @@ def test_rag_search_with_context_lines(tmp_path: Path) -> None:
     assert hit.id == "a.md#2"
     assert hit.text == "A2"
     assert hit.account == "金渐成"
+    assert hit.link == "https://mp.weixin.qq.com/s/article-a"
     assert hit.before == ("A0", "A1")
     assert hit.after == ("A3", "A4", "A5")
 
     formatted = format_rag_hits([hit.to_dict()])
     print("工具返回文本:\n" + formatted)
-    assert "文章A | 公众号：金渐成 | 作者：金不换 | 时间：2026-01-01 08:00" in formatted
-    assert "A0\nA1\n【命中】A2\nA3\nA4\nA5" in formatted
+    assert (
+        "文章A | 公众号：金渐成 | 作者：金不换 | 时间：2026-01-01 08:00\n"
+        "链接：https://mp.weixin.qq.com/s/article-a\n"
+        "A0\nA1\n【命中】A2\nA3\nA4\nA5" in formatted
+    )
 
 
 def test_rag_search_context_stops_at_article_boundary(tmp_path: Path) -> None:
@@ -114,6 +120,7 @@ def test_rag_search_without_context(tmp_path: Path) -> None:
     formatted = format_rag_hits([legacy])
     print("旧记录格式化:\n" + formatted)
     assert "文章A | 公众号：未标注 | 作者：金不换 | 时间：2026-01-01 08:00" in formatted
+    assert "链接：无链接" in formatted
     assert "【命中】A2" in formatted
 
 
