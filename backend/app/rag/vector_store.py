@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -147,6 +148,8 @@ class LanceVectorStore:
         self.table_name = table_name or settings.lancedb_table
         self.dimension = dimension or settings.embedding_dimension
         self._db: Any | None = None
+        self._local = threading.local()
+        self._cache_generation = 0
 
     @property
     def db(self) -> Any:
@@ -175,9 +178,19 @@ class LanceVectorStore:
         )
 
     def ensure_table(self, *, overwrite: bool = False) -> Any:
-        """确保表存在、维度一致且含 account / link / md5 列；overwrite 为 True 时重建空表。"""
-        if overwrite or not self.db.table_exists([self.table_name]):
-            return self.db.create_table(self.table_name, schema=self.schema(), mode="overwrite")
+        """确保表存在、维度一致且含 account / link / md5 列，并按线程缓存表句柄。"""
+        if overwrite:
+            self._cache_generation += 1
+            table = self.db.create_table(self.table_name, schema=self.schema(), mode="overwrite")
+            self._remember(table)
+            return table
+        cached = self._cached_table()
+        if cached is not None:
+            return cached
+        if not self.db.table_exists([self.table_name]):
+            table = self.db.create_table(self.table_name, schema=self.schema(), mode="overwrite")
+            self._remember(table)
+            return table
         table = self.db.open_table(self.table_name)
         actual = getattr(table.schema.field(VECTOR_COLUMN).type, "list_size", None)
         if actual != self.dimension:
@@ -193,7 +206,32 @@ class LanceVectorStore:
         if missing:
             table.add_columns(missing)
             table = self.db.open_table(self.table_name)
+        self._remember(table)
         return table
+
+    def _cached_table(self) -> Any | None:
+        """取出当前线程缓存且代数一致的表句柄。"""
+        if getattr(self._local, "generation", -1) != self._cache_generation:
+            return None
+        return getattr(self._local, "table", None)
+
+    def _remember(self, table: Any) -> None:
+        """把表句柄记入当前线程缓存。"""
+        self._local.table = table
+        self._local.generation = self._cache_generation
+
+    def _read_table(self) -> Any:
+        """返回读取用表句柄并刷新到最新版本，避免复用句柄看不到外部写入的新数据。"""
+        table = self.ensure_table()
+        table.checkout_latest()
+        return table
+
+    def warmup(self) -> bool:
+        """预热向量库：表存在时打开并缓存表句柄，表不存在返回 False。"""
+        if not self.exists():
+            return False
+        self.ensure_table()
+        return True
 
     def delete_source(self, source: str) -> None:
         """删除某个来源的全部旧记录。"""
@@ -283,9 +321,9 @@ class LanceVectorStore:
 
     def count(self) -> int:
         """返回表内记录总数，表不存在时返回 0。"""
-        if not self.db.table_exists([self.table_name]):
+        if not self.exists():
             return 0
-        return self.db.open_table(self.table_name).count_rows()
+        return int(self.ensure_table().count_rows())
 
     def optimize(self, *, cleanup_older_than: timedelta | None = None) -> OptimizeResult:
         """合并小碎片并清理旧数据文件，返回优化前后的碎片与体积统计。"""
@@ -308,9 +346,9 @@ class LanceVectorStore:
 
     def source_stats(self) -> dict[str, int]:
         """按来源统计记录条数。"""
-        if not self.db.table_exists([self.table_name]):
+        if not self.exists():
             return {}
-        table = self.db.open_table(self.table_name)
+        table = self.ensure_table()
         sources = table.to_arrow().column("source").to_pylist()
         return dict(Counter(sources))
 
@@ -322,9 +360,9 @@ class LanceVectorStore:
         where: str | None = None,
     ) -> list[dict[str, Any]]:
         """按向量相似度检索最近邻，返回带 ``_distance`` 的结果行。"""
-        if not self.db.table_exists([self.table_name]):
+        if not self.exists():
             return []
-        query = self.db.open_table(self.table_name).search(list(vector)).limit(limit)
+        query = self._read_table().search(list(vector)).limit(limit)
         if where:
             query = query.where(where)
         return list(query.to_list())
@@ -342,14 +380,14 @@ class LanceVectorStore:
         LanceDB 的标量过滤查询需附着在向量检索上，这里复用查询向量并借 limit 取全区间行；
         区间内返回的行数由索引范围决定，不关心距离排序。
         """
-        if not self.db.table_exists([self.table_name]) or start > end:
+        if not self.exists() or start > end:
             return []
         where = (
             f"source = '{_escape_filter(source)}' "
             f"AND chunk_index >= {int(start)} AND chunk_index <= {int(end)}"
         )
         rows = list(
-            self.db.open_table(self.table_name)
+            self._read_table()
             .search(list(vector))
             .where(where)
             .limit(end - start + 1)

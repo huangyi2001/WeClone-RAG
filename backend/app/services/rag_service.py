@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any
 
 from app.config import Configuration, get_configuration
+from app.core.concurrency import AsyncConcurrencyGate
 from app.rag.embedding import EmbeddingClient
 from app.rag.vector_store import LanceVectorStore
 
@@ -60,10 +64,39 @@ class RagService:
         embedder: Embedder | None = None,
         store: LanceVectorStore | None = None,
     ) -> None:
-        """装配配置、向量客户端与向量库，可注入替身便于测试。"""
+        """装配配置、向量客户端、向量库与检索线程池，可注入替身便于测试。"""
         self.settings = settings or get_configuration()
         self.embedder: Embedder = embedder or EmbeddingClient(self.settings).embed_texts
         self.store = store or LanceVectorStore(settings=self.settings)
+        self._gate = AsyncConcurrencyGate(self.settings.rag_max_concurrent)
+        self._worker_threads = max(1, self.settings.rag_worker_threads)
+        self._executor: ThreadPoolExecutor | None = None
+
+    @property
+    def executor(self) -> ThreadPoolExecutor:
+        """返回检索专用线程池，首次调用时按配置创建。"""
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(
+                max_workers=self._worker_threads,
+                thread_name_prefix="rag",
+            )
+        return self._executor
+
+    async def asearch(
+        self,
+        query: str,
+        *,
+        top_k: int = 5,
+        where: str | None = None,
+        context_lines: int = 0,
+    ) -> list[RagHit]:
+        """在专用线程池中执行同步检索，并限制同时进行的检索数量。"""
+        async with self._gate:
+            loop = asyncio.get_running_loop()
+            return await loop.run_in_executor(
+                self.executor,
+                partial(self.search, query, top_k=top_k, where=where, context_lines=context_lines),
+            )
 
     def search(
         self,

@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 import httpx
 
 from app.config import Configuration, get_configuration
+from app.core.concurrency import AsyncConcurrencyGate
 
 __all__ = [
     "WebSearchResult",
@@ -79,6 +81,7 @@ class YuanbaoSearchClient:
         self._timeout = self.settings.request_timeout
         self._max_retries = max(0, self.settings.max_retries)
         self._transport = transport
+        self._gate = AsyncConcurrencyGate(self.settings.web_search_max_concurrent)
 
     async def search(
         self,
@@ -86,7 +89,17 @@ class YuanbaoSearchClient:
         *,
         count: int | None = None,
     ) -> list[WebSearchResult]:
-        """调用元宝搜索接口，返回最多 count 条结果。"""
+        """限制同时进行的联网搜索数量，调用元宝搜索接口并返回最多 count 条结果。"""
+        async with self._gate:
+            return await self._search(query, count=count)
+
+    async def _search(
+        self,
+        query: str,
+        *,
+        count: int | None = None,
+    ) -> list[WebSearchResult]:
+        """调用元宝搜索接口，处理重试与结果解析。"""
         text = query.strip()
         if not text:
             raise ValueError("搜索词不能为空")
@@ -124,7 +137,8 @@ class YuanbaoSearchClient:
                         if not self._is_retryable_status(response.status_code):
                             raise YuanbaoSearchError(last_error)
                 if attempt < self._max_retries:
-                    await asyncio.sleep(min(2.0, 0.5 * (attempt + 1)))
+                    base_delay = min(2.0, 0.5 * (attempt + 1))
+                    await asyncio.sleep(random.uniform(base_delay * 0.5, base_delay))
         raise YuanbaoSearchError(f"元宝搜索调用失败（已重试 {self._max_retries} 次）: {last_error}")
 
     @staticmethod

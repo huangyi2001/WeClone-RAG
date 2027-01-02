@@ -34,8 +34,7 @@ async def search_rag(query: str, runtime: ToolRuntime[ChatContext]) -> str:
     logger.info("tools | search_rag 查询：{}", query)
     await context.emit("status", stage="tool", tool="search_rag", message="正在检索知识库…")
     try:
-        hits = await asyncio.to_thread(
-            context.rag_service.search,
+        hits = await context.rag_service.asearch(
             query,
             top_k=context.rag_top_k,
             context_lines=RAG_CONTEXT_LINES,
