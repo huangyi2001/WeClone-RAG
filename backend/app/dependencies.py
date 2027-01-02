@@ -10,6 +10,7 @@ from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.config import get_configuration
 from app.core import security
 from app.core.db import get_session_factory
 from app.core.exceptions import ForbiddenError, UnauthorizedError
@@ -67,7 +68,11 @@ def get_chat_service() -> ChatService:
 @lru_cache(maxsize=1)
 def get_stream_broker() -> StreamBroker:
     """提供进程级流式事件总线；切换 Redis Streams 时在此返回新实现即可。"""
-    return InMemoryStreamBroker()
+    settings = get_configuration()
+    return InMemoryStreamBroker(
+        max_streams=settings.stream_broker_max_streams,
+        retention_seconds=settings.stream_broker_retention_seconds,
+    )
 
 
 def get_db_session_factory() -> async_sessionmaker[AsyncSession]:

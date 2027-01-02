@@ -16,13 +16,16 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 __all__ = ["InMemoryStreamBroker", "StreamBroker", "StreamEvent"]
 
 MAX_RETAINED_STREAMS = 200
+DEFAULT_RETENTION_SECONDS = 300.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,24 +69,34 @@ class StreamBroker(Protocol):
 
 @dataclass(slots=True)
 class _Channel:
-    """内存中的单个流：归属用户、事件列表、关闭标记与等待通知条件。"""
+    """内存中的单个流：归属用户、事件列表、关闭标记、关闭时间与等待通知条件。"""
 
     owner_id: str
     events: list[StreamEvent] = field(default_factory=list)
     closed: bool = False
+    closed_at: float | None = None
     condition: asyncio.Condition = field(default_factory=asyncio.Condition)
 
 
 class InMemoryStreamBroker:
-    """进程内事件总线：按 stream_id 保存事件历史，支持游标续传与关闭通知。"""
+    """进程内事件总线：按 stream_id 保存事件历史，支持游标续传、关闭通知与过期清理。"""
 
-    def __init__(self, *, max_streams: int = MAX_RETAINED_STREAMS) -> None:
-        """设置最多保留的流数量，超出时优先淘汰已关闭的旧流。"""
+    def __init__(
+        self,
+        *,
+        max_streams: int = MAX_RETAINED_STREAMS,
+        retention_seconds: float = DEFAULT_RETENTION_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """设置最多保留的流数量与已关闭流的保留时长，超出或过期时清理旧流。"""
         self._channels: OrderedDict[str, _Channel] = OrderedDict()
         self._max_streams = max(1, max_streams)
+        self._retention_seconds = max(0.0, retention_seconds)
+        self._clock = clock
 
     async def create(self, stream_id: str, owner_id: str) -> None:
-        """新建流；已存在时覆盖，流数量超限时先淘汰旧流。"""
+        """新建流；先清理过期的已关闭流，流数量超限时再淘汰旧流。"""
+        self._purge_expired()
         self._evict_if_needed(stream_id)
         self._channels[stream_id] = _Channel(owner_id=owner_id)
         self._channels.move_to_end(stream_id)
@@ -130,6 +143,8 @@ class InMemoryStreamBroker:
             return
         async with channel.condition:
             channel.closed = True
+            if channel.closed_at is None:
+                channel.closed_at = self._clock()
             channel.condition.notify_all()
 
     async def is_owner(self, stream_id: str, owner_id: str) -> bool:
@@ -143,6 +158,21 @@ class InMemoryStreamBroker:
         if channel is None:
             raise KeyError(f"流不存在: {stream_id}")
         return channel
+
+    def _purge_expired(self) -> None:
+        """清理已关闭且超过保留时间的流，释放内存。"""
+        if self._retention_seconds <= 0:
+            return
+        now = self._clock()
+        expired = [
+            key
+            for key, channel in self._channels.items()
+            if channel.closed
+            and channel.closed_at is not None
+            and now - channel.closed_at >= self._retention_seconds
+        ]
+        for key in expired:
+            del self._channels[key]
 
     def _evict_if_needed(self, incoming: str) -> None:
         """流数量达到上限时淘汰旧流：优先删除已关闭的，再删除最旧的。"""
