@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select
@@ -12,8 +15,9 @@ from typer.testing import CliRunner
 from app.cli import cli
 from app.config import get_configuration
 from app.core import security
-from app.core.db import get_engine, get_session_factory
-from app.models import User
+from app.core.db import ensure_tables, get_engine, get_session_factory
+from app.models import Article, BloggerStyle, User
+from app.services.article_service import ArticleService, invalidate_accounts_cache
 
 runner = CliRunner()
 
@@ -134,6 +138,126 @@ def test_help_lists_merged_ingest() -> None:
     print(result.output)
     assert result.exit_code == 0
     assert "ingest" in result.output
+    assert "generate_style" in result.output
     assert "ingest_articles" not in result.output
     assert "backfill_metadata" not in result.output
+
+
+def test_list_accounts_cached_for_five_minutes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """校验公众号列表命中缓存，新增文章后仍返回旧结果，清缓存后才更新。"""
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'accounts.db'}")
+    _reset_caches()
+    invalidate_accounts_cache()
+    try:
+        async def _flow() -> None:
+            """写入公众号 A 后连续查询，再新增 B 验证缓存与失效。"""
+            await ensure_tables()
+            published = datetime(2024, 1, 1, 8, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+            async def _add(account: str) -> None:
+                """插入一篇指定公众号的文章。"""
+                async with get_session_factory()() as session:
+                    session.add(
+                        Article(
+                            account=account,
+                            title=f"{account} 的文章",
+                            content="正文",
+                            published_at=published,
+                        )
+                    )
+                    await session.commit()
+
+            service = ArticleService()
+            await _add("A")
+            async with get_session_factory()() as session:
+                assert list(await service.list_accounts(session)) == ["A"]
+            await _add("B")
+            async with get_session_factory()() as session:
+                assert list(await service.list_accounts(session)) == ["A"]
+                invalidate_accounts_cache()
+                assert list(await service.list_accounts(session)) == ["A", "B"]
+
+        asyncio.run(_flow())
+    finally:
+        invalidate_accounts_cache()
+        _reset_caches()
+
+
+def test_generate_style_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """校验 generate_style 只为缺失提示词的公众号生成，且单个失败不阻断其它账号。"""
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'style.db'}")
+    _reset_caches()
+    invalidate_accounts_cache()
+    generated: list[str] = []
+
+    class FakeStyleService:
+        """替身：记录调用账号，对名称为「坏账号」时抛错，其余写入 BloggerStyle。"""
+
+        def __init__(self, **_: object) -> None:
+            """忽略构造参数。"""
+
+        async def get_or_generate(self, session, account: str) -> SimpleNamespace:
+            """模拟生成：坏账号抛错，其它账号写入一条风格记录。"""
+            if account == "坏账号":
+                raise RuntimeError("模型不可用")
+            generated.append(account)
+            session.add(
+                BloggerStyle(
+                    account=account,
+                    prompt="提示词",
+                    score=90,
+                    score_reason="不错",
+                    article_count=1,
+                    model="fake",
+                )
+            )
+            await session.commit()
+            return SimpleNamespace(score=90, article_count=1)
+
+    monkeypatch.setattr("app.cli.generate_style.StyleService", FakeStyleService)
+    try:
+        async def _seed() -> None:
+            """插入三个公众号的文章，并为其中一个预置已有风格记录。"""
+            await ensure_tables()
+            published = datetime(2024, 1, 1, 8, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+            async with get_session_factory()() as session:
+                for account in ("正常账号", "坏账号", "已有账号"):
+                    session.add(
+                        Article(
+                            account=account,
+                            title=f"{account} 的文章",
+                            content="正文",
+                            published_at=published,
+                        )
+                    )
+                session.add(
+                    BloggerStyle(
+                        account="已有账号",
+                        prompt="已有提示词",
+                        score=80,
+                        score_reason="",
+                        article_count=1,
+                        model="fake",
+                    )
+                )
+                await session.commit()
+
+        asyncio.run(_seed())
+        result = runner.invoke(cli, ["generate_style"])
+        print("generate_style 输出:", result.output)
+        assert result.exit_code == 1
+        assert "正常账号: 已生成" in result.output
+        assert "已有账号" not in result.output
+        assert generated == ["正常账号"]
+        assert "完成：生成 1 个，失败 1 个" in result.output
+
+        filtered = runner.invoke(cli, ["generate_style"])
+        print("重跑输出:", filtered.output)
+        assert filtered.exit_code == 1
+        assert "坏账号: 生成失败" in filtered.output
+    finally:
+        invalidate_accounts_cache()
+        _reset_caches()
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Sequence
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -16,14 +17,24 @@ from app.models import Article
 from app.utils import JsonlArticle
 
 __all__ = [
+    "ACCOUNTS_CACHE_TTL_SECONDS",
     "ArticleService",
     "TITLE_WRAPPERS",
+    "invalidate_accounts_cache",
     "normalize_title",
     "parse_published_at",
 ]
 
 SOURCE_TZ = ZoneInfo("Asia/Shanghai")
 TITLE_WRAPPERS = "《》〈〉<>「」『』“”\"'‘’"
+ACCOUNTS_CACHE_TTL_SECONDS = 300.0
+_accounts_cache: tuple[float, tuple[str, ...]] | None = None
+
+
+def invalidate_accounts_cache() -> None:
+    """清空公众号名称缓存，让下一次查询重新读取文章表。"""
+    global _accounts_cache
+    _accounts_cache = None
 
 
 def parse_published_at(value: str) -> datetime | None:
@@ -182,9 +193,15 @@ class ArticleService:
         return int((await session.execute(stmt)).scalar_one())
 
     async def list_accounts(self, session: AsyncSession) -> Sequence[str]:
-        """返回文章表中出现过的全部公众号名称。"""
+        """返回文章表中出现过的全部公众号名称，结果缓存 5 分钟。"""
+        global _accounts_cache
+        cached = _accounts_cache
+        if cached is not None and time.monotonic() - cached[0] < ACCOUNTS_CACHE_TTL_SECONDS:
+            return list(cached[1])
         stmt = select(Article.account).distinct().order_by(Article.account)
-        return list((await session.execute(stmt)).scalars().all())
+        accounts = tuple((await session.execute(stmt)).scalars().all())
+        _accounts_cache = (time.monotonic(), accounts)
+        return list(accounts)
 
 
 def normalize_title(title: str) -> str:

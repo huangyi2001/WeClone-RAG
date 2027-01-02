@@ -12,7 +12,7 @@ from app.config import Configuration, get_configuration
 from app.core.db import get_session_factory
 from app.rag.embedding import EmbeddingClient
 from app.rag.vector_store import LanceVectorStore, VectorRecord
-from app.services.article_service import ArticleService, parse_published_at
+from app.services.article_service import ArticleService, invalidate_accounts_cache, parse_published_at
 from app.utils import JsonlArticle, iter_jsonl_articles
 
 __all__ = ["IngestResult", "IngestService"]
@@ -110,6 +110,9 @@ class IngestService:
 
             table_total = self.store.count()
             article_total = await self.articles.count(session)
+
+        if inserted_articles:
+            invalidate_accounts_cache()
 
         return IngestResult(
             file=path.name,

@@ -20,6 +20,7 @@ cli = typer.Typer(add_completion=False, help="WeClone-RAG 命令行工具")
 from app.cli import (
     chat,
     create_user,
+    generate_style,
     graph,
     help_cmd,
     ingest,

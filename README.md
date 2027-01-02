@@ -112,6 +112,13 @@ python3 -m app.cli rag_query "怎么看财富"   # 用一句问句验证检索�
 python3 -m app.cli optimize               # 合并 LanceDB 碎片、清理旧数据文件（可选）
 ```
 
+为有文章但还没有博主风格提示词（`blogger_styles` 表）的公众号生成风格：
+
+```bash
+python3 -m app.cli generate_style                # 处理全部缺失的公众号
+python3 -m app.cli generate_style --account 金渐成  # 只处理指定公众号，可重复传入
+```
+
 ## 许可证
 
 本项目基于 [MIT License](LICENSE) 开源。
