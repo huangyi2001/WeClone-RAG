@@ -78,6 +78,7 @@ class Configuration(BaseModel):
     embedding_api_key: SecretStr = SecretStr("")
     embedding_dimension: int = 1024
     embedding_batch_size: int = 32
+    embedding_concurrency: int = 8
 
     rerank_model: str = ""
     rerank_base_url: str = ""

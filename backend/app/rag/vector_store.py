@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -18,7 +18,7 @@ import pyarrow as pa
 
 from app.config import PROJECT_ROOT, Configuration, get_configuration
 
-__all__ = ["LanceVectorStore", "OptimizeResult", "VectorRecord"]
+__all__ = ["LanceVectorStore", "OptimizeResult", "VectorIdentities", "VectorRecord"]
 
 VECTOR_COLUMN = "vector"
 
@@ -59,6 +59,57 @@ class VectorRecord:
             "link": self.link,
             "md5": self.md5,
         }
+
+
+@dataclass(slots=True)
+class VectorIdentities:
+    """向量库已有记录的身份键集合，用于入库前一次性预加载并在内存中判重。"""
+
+    md5s: set[str] = field(default_factory=set)
+    links: set[str] = field(default_factory=set)
+    accounts: set[tuple[str, str, str]] = field(default_factory=set)
+    anonymous: set[tuple[str, str]] = field(default_factory=set)
+
+    def contains(
+        self,
+        *,
+        md5: str = "",
+        link: str = "",
+        account: str = "",
+        title: str = "",
+        time: str = "",
+    ) -> bool:
+        """判断一篇文章是否已有向量记录，匹配规则与 article_exists 一致。"""
+        if md5 and md5 in self.md5s:
+            return True
+        if link and link in self.links:
+            return True
+        if title and time:
+            if account and (account, title, time) in self.accounts:
+                return True
+            if (title, time) in self.anonymous:
+                return True
+        return False
+
+    def add(
+        self,
+        *,
+        md5: str = "",
+        link: str = "",
+        account: str = "",
+        title: str = "",
+        time: str = "",
+    ) -> None:
+        """把一篇文章的身份写入集合，空 md5 / link 不参与匹配。"""
+        if md5:
+            self.md5s.add(md5)
+        if link:
+            self.links.add(link)
+        if title and time:
+            if account:
+                self.accounts.add((account, title, time))
+            else:
+                self.anonymous.add((title, time))
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +206,30 @@ class LanceVectorStore:
             return
         table = self.ensure_table()
         table.delete(f"md5 = '{_escape_filter(md5)}'")
+
+    def load_identities(self) -> VectorIdentities:
+        """一次性读取表中与判重相关的标量列，构建内存身份集合。"""
+        identities = VectorIdentities()
+        if not self.exists():
+            return identities
+        table = self.ensure_table()
+        arrow = table.search().select(["md5", "link", "account", "title", "time"]).limit(None).to_arrow()
+        columns = arrow.to_pydict()
+        for md5, link, account, title, time in zip(
+            columns["md5"],
+            columns["link"],
+            columns["account"],
+            columns["title"],
+            columns["time"],
+        ):
+            identities.add(
+                md5=md5 or "",
+                link=link or "",
+                account=account or "",
+                title=title or "",
+                time=time or "",
+            )
+        return identities
 
     def article_exists(
         self,

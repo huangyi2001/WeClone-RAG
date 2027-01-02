@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 
 import typer
@@ -24,9 +25,21 @@ from app.services.ingest_service import IngestResult, IngestService
 from app.utils import iter_jsonl_files
 
 
-def _echo_progress(done: int, total: int) -> None:
-    """打印当前 JSONL 记录的处理进度。"""
-    typer.echo(f"  处理进度 {done}/{total}")
+class _ProgressPrinter:
+    """按时间节流打印导入进度，避免逐篇刷屏拖慢入库。"""
+
+    def __init__(self, interval: float = 1.0) -> None:
+        """记录最小输出间隔与上次输出时间。"""
+        self.interval = interval
+        self._last = 0.0
+
+    def __call__(self, done: int, total: int) -> None:
+        """距上次输出超过间隔或处理完成时打印当前进度。"""
+        now = time.monotonic()
+        if done < total and now - self._last < self.interval:
+            return
+        self._last = now
+        typer.echo(f"  处理进度 {done}/{total}")
 
 
 def _echo_result(result: IngestResult) -> None:
@@ -45,17 +58,17 @@ def _echo_result(result: IngestResult) -> None:
             typer.echo(f"  第 {line_no} 行《{title}》: {error}", err=True)
 
 
-async def _run_files(files: list[Path], batch_size: int | None) -> bool:
+async def _run_files(files: list[Path], batch_size: int | None, concurrency: int | None) -> bool:
     """依次导入所有 JSONL 文件，返回是否存在失败记录。"""
     await ensure_tables()
-    service = IngestService(batch_size=batch_size)
+    service = IngestService(batch_size=batch_size, concurrency=concurrency)
     failed = 0
     for index, path in enumerate(files, start=1):
         if len(files) > 1:
             typer.echo(f"[{index}/{len(files)}] 开始导入: {path}")
         else:
             typer.echo(f"开始导入: {path}")
-        result = await service.ingest_jsonl(path, progress=_echo_progress)
+        result = await service.ingest_jsonl(path, progress=_ProgressPrinter())
         _echo_result(result)
         failed += len(result.failed)
     return failed > 0
@@ -74,6 +87,13 @@ def ingest(
     batch_size: int | None = typer.Option(
         None, "--batch-size", min=1, help="每批请求向量接口的文本条数，默认取配置"
     ),
+    concurrency: int | None = typer.Option(
+        None,
+        "--concurrency",
+        "-c",
+        min=1,
+        help="并发向量化的文章数，默认取配置 EMBEDDING_CONCURRENCY",
+    ),
 ) -> None:
     """从 JSONL 导入文章（一行一篇）：缺失的写入文章表并向量化，已存在的跳过不重复处理。"""
     try:
@@ -81,7 +101,7 @@ def ingest(
         if not files:
             typer.echo(f"目录中没有 JSONL 文件: {jsonl_path}")
             return
-        has_failed = asyncio.run(_run_files(files, batch_size))
+        has_failed = asyncio.run(_run_files(files, batch_size, concurrency))
     except typer.Exit:
         raise
     except Exception as exc:

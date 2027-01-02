@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -18,6 +19,7 @@ from app.utils import JsonlArticle
 
 __all__ = [
     "ACCOUNTS_CACHE_TTL_SECONDS",
+    "ArticleIdentities",
     "ArticleService",
     "TITLE_WRAPPERS",
     "invalidate_accounts_cache",
@@ -45,12 +47,85 @@ def parse_published_at(value: str) -> datetime | None:
     return datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=SOURCE_TZ)
 
 
+def _published_key(value: datetime | None) -> str:
+    """把发布时间转成统一的可比较文本，空值返回空字符串。"""
+    if value is None:
+        return ""
+    if value.tzinfo is not None:
+        value = value.astimezone(SOURCE_TZ)
+    return value.strftime("%Y-%m-%d %H:%M")
+
+
+@dataclass(slots=True)
+class ArticleIdentities:
+    """文章表已有记录的身份键集合，用于入库前一次性预加载并在内存中判重。"""
+
+    md5s: set[str] = field(default_factory=set)
+    links: set[str] = field(default_factory=set)
+    entries: set[tuple[str, str, str]] = field(default_factory=set)
+
+    def contains(
+        self,
+        *,
+        md5: str = "",
+        link: str = "",
+        account: str = "",
+        title: str = "",
+        published_at: datetime | None = None,
+    ) -> bool:
+        """判断文章表中是否已存在同一篇文章，匹配规则与 find_existing 一致。"""
+        if md5 and md5 in self.md5s:
+            return True
+        if link and link in self.links:
+            return True
+        if account and title:
+            return (account, title, _published_key(published_at)) in self.entries
+        return False
+
+    def add(
+        self,
+        *,
+        md5: str = "",
+        link: str = "",
+        account: str = "",
+        title: str = "",
+        published_at: datetime | None = None,
+    ) -> None:
+        """把一篇文章的身份写入集合，空 md5 / link 不参与匹配。"""
+        if md5:
+            self.md5s.add(md5)
+        if link:
+            self.links.add(link)
+        if account and title:
+            self.entries.add((account, title, _published_key(published_at)))
+
+
 class ArticleService:
     """文章表读写：判重插入、回填 link / md5、按标题与公众号查询。"""
 
     def __init__(self, *, settings: Configuration | None = None) -> None:
         """读取运行时配置。"""
         self.settings = settings or get_configuration()
+
+    async def load_identities(self, session: AsyncSession) -> ArticleIdentities:
+        """一次性读取文章表中与判重相关的列，构建内存身份集合。"""
+        stmt = select(
+            Article.md5,
+            Article.link,
+            Article.account,
+            Article.title,
+            Article.published_at,
+        )
+        identities = ArticleIdentities()
+        for md5, link, account, title, published_at in (await session.execute(stmt)).all():
+            identities.add(
+                md5=md5 or "",
+                link=link or "",
+                account=account or "",
+                title=title or "",
+                published_at=published_at,
+            )
+        return identities
 
     async def find_existing(
         self,
