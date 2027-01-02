@@ -183,38 +183,6 @@ def test_article_import_and_queries() -> None:
     asyncio.run(_article_flow())
 
 
-async def _backfill_article_flow() -> None:
-    """校验文章表按公众号标题时间回填 link 与 md5，且重复执行幂等。"""
-    engine, factory = await _create_factory()
-    try:
-        service = ArticleService()
-        article = _synthetic_articles()[0]
-        async with factory() as session:
-            session.add(
-                Article(
-                    account="金渐成",
-                    title=article.title,
-                    author=article.author,
-                    published_at=parse_published_at(article.time),
-                    content=article.content,
-                    source="old.md",
-                )
-            )
-            await session.commit()
-            updated = await service.backfill_metadata(session, [article])
-            assert updated == 1
-            row = (await session.execute(select(Article))).scalars().one()
-            assert row.link == article.link and row.md5 == article.md5
-            assert await service.backfill_metadata(session, [article]) == 0
-    finally:
-        await engine.dispose()
-
-
-def test_backfill_article_metadata() -> None:
-    """校验已有文章回填 link 与 md5。"""
-    asyncio.run(_backfill_article_flow())
-
-
 def test_parse_published_at() -> None:
     """校验发布时间解析与非法值处理。"""
     parsed = parse_published_at("2026-01-02 08:05")

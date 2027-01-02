@@ -128,12 +128,12 @@ def test_create_user_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     finally:
         _reset_caches()
 
-def test_help_lists_merged_ingest_and_backfill() -> None:
-    """校验 help 列出合并后的 ingest 与回填命令，不再有旧 ingest_articles。"""
+def test_help_lists_merged_ingest() -> None:
+    """校验 help 只列出合并后的 ingest，不再有旧的 ingest_articles 与回填命令。"""
     result = runner.invoke(cli, ["help"])
     print(result.output)
     assert result.exit_code == 0
     assert "ingest" in result.output
     assert "ingest_articles" not in result.output
-    assert "backfill_metadata" in result.output
+    assert "backfill_metadata" not in result.output
 

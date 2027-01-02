@@ -1,4 +1,4 @@
-"""JSONL 合并入库测试：文章判重、向量判重、metadata 字段、失败清理与回填。"""
+"""JSONL 合并入库测试：文章判重、向量判重、metadata 字段与失败清理。"""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from app.models import Article, Base
 from app.rag.vector_store import LanceVectorStore, VectorRecord
 from app.services.article_service import ArticleService, parse_published_at
 from app.services.ingest_service import IngestService
-from app.utils import parse_jsonl_article
 
 
 class FakeEmbedder:
@@ -151,7 +150,7 @@ def test_ingest_jsonl_dedup_and_metadata(tmp_path: Path) -> None:
 
 
 async def _legacy_identity_flow(tmp_path: Path) -> None:
-    """校验旧数据（无 link/md5、账号为空）按公众号标题时间识别为同一篇并回填。"""
+    """校验旧数据（无 link/md5、账号为空）按公众号标题时间识别为同一篇，不重复入库也不重复向量化。"""
     engine, factory = await _create_factory()
     store = LanceVectorStore(uri=str(tmp_path / "legacy_db"), table_name="kb_chunks", dimension=2)
     store.add_records(
@@ -181,16 +180,6 @@ async def _legacy_identity_flow(tmp_path: Path) -> None:
             )
         )
         await session.commit()
-    record = parse_jsonl_article(
-        _record(
-            0,
-            title="旧文章",
-            publish_time="2020年01月02日 08:00",
-            md5="old-md5",
-            link="https://mp.weixin.qq.com/s/old",
-        ),
-        source="new.jsonl",
-    )
     embedder = FakeEmbedder()
     service = IngestService(
         settings=Configuration(),
@@ -218,33 +207,12 @@ async def _legacy_identity_flow(tmp_path: Path) -> None:
     assert result.inserted_articles == 0 and result.skipped_articles == 1
     assert result.vectorized_articles == 0 and result.skipped_vector_articles == 1
     assert embedder.calls == []
-
-    matched = store.backfill_article_metadata(
-        md5="old-md5",
-        link="https://mp.weixin.qq.com/s/old",
-        account="金渐成",
-        title="旧文章",
-        time="2020-01-02 08:00",
-    )
-    assert matched == 1
-    row = store.db.open_table("kb_chunks").to_arrow().to_pylist()[0]
-    print("回填后的向量行:", {k: row[k] for k in ("account", "link", "md5", "title", "time")})
-    assert row["account"] == "金渐成"
-    assert row["link"] == "https://mp.weixin.qq.com/s/old"
-    assert row["md5"] == "old-md5"
-
-    async with factory() as session:
-        updated = await ArticleService().backfill_metadata(session, [record])
-        assert updated == 1
-        article_row = (await session.execute(select(Article))).scalars().one()
-        assert article_row.link == "https://mp.weixin.qq.com/s/old"
-        assert article_row.md5 == "old-md5"
-        assert await ArticleService().backfill_metadata(session, [record]) == 0
+    assert store.count() == 1
     await engine.dispose()
 
 
-def test_ingest_skips_legacy_articles_and_backfills_metadata(tmp_path: Path) -> None:
-    """校验旧数据不重复入库且 backfill 方法能补齐 link/md5/空账号。"""
+def test_ingest_skips_legacy_articles(tmp_path: Path) -> None:
+    """校验旧数据不重复入库也不重复向量化。"""
     asyncio.run(_legacy_identity_flow(tmp_path))
 
 

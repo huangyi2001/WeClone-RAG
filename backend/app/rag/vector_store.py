@@ -188,36 +188,6 @@ class LanceVectorStore:
             return False
         return int(table.count_rows(filter=" OR ".join(clauses))) > 0
 
-    def backfill_article_metadata(
-        self,
-        *,
-        md5: str,
-        link: str,
-        account: str,
-        title: str,
-        time: str,
-    ) -> int:
-        """按公众号、标题与时间为已有向量记录补齐 link、md5 和空账号，返回更新条数。"""
-        if not title or not time or not (md5 or link):
-            return 0
-        table = self.ensure_table()
-        where = (
-            f"title = '{_escape_filter(title)}' AND time = '{_escape_filter(time)}'"
-        )
-        if account:
-            where += (
-                f" AND (account = '{_escape_filter(account)}'"
-                " OR account IS NULL OR account = '')"
-            )
-        matched = int(table.count_rows(filter=where))
-        if matched == 0:
-            return 0
-        values = {"link": link, "md5": md5}
-        if account:
-            values["account"] = account
-        table.update(where=where, values=values)
-        return matched
-
     def add_records(self, records: Sequence[VectorRecord]) -> int:
         """向表中追加记录，返回追加条数。"""
         if not records:

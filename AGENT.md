@@ -34,7 +34,7 @@ backend/app/
 ├── workers/         后台任务：ingest_worker / memory_worker
 ├── utils/           辅助模块：JSONL 文章解析与文件扫描
 ├── dependencies.py  get_db / get_current_user / get_chat_service
-├── cli/             命令行工具，每个子命令一个文件（ingest / backfill_metadata / init_db / create_user / rag_query / stats / optimize / chat / graph / help）
+├── cli/             命令行工具，每个子命令一个文件（ingest / init_db / create_user / rag_query / stats / optimize / chat / graph / help）
 ├── config.py        Configuration 配置类
 └── main.py          FastAPI 入口
 backend/tests/       unit / integration，conftest.py 负责把 backend 加入 sys.path

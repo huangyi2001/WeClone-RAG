@@ -108,35 +108,6 @@ class ArticleService:
             return False
         return True
 
-    async def backfill_metadata(
-        self,
-        session: AsyncSession,
-        articles: Sequence[JsonlArticle],
-    ) -> int:
-        """按公众号、标题与发布时间为已有文章回填 link / md5，返回更新条数。"""
-        updated = 0
-        for article in articles:
-            published_at = parse_published_at(article.time)
-            stmt = select(Article).where(Article.title == article.title)
-            if article.account:
-                stmt = stmt.where(Article.account == article.account)
-            stmt = stmt.where(
-                Article.published_at.is_(None)
-                if published_at is None
-                else Article.published_at == published_at
-            )
-            row = (await session.execute(stmt.limit(1))).scalars().first()
-            if row is None:
-                continue
-            if row.link == article.link and row.md5 == article.md5:
-                continue
-            row.link = article.link
-            row.md5 = article.md5
-            updated += 1
-        if updated:
-            await session.commit()
-        return updated
-
     async def list_recent(
         self,
         session: AsyncSession,
