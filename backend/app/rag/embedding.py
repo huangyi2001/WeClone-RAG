@@ -2,39 +2,78 @@
 
 接口遵循 OpenAI 兼容协议：``POST {base_url}/embeddings``，请求体
 ``{"model": ..., "input": [...], "encoding_format": "float"}``（腾讯云网关要求显式指定
-float），响应 ``data[].embedding``。文本按配置的批大小分批请求，并保持与输入一致的顺序。
+float），响应 ``data[].embedding``。文本按配置的批大小分批请求，并保持与输入一致的顺序；
+每次请求（含重试）都先经过滑动窗口限速器，任意 60 秒内请求数不超过 ``EMBEDDING_RPM``。
 """
 
 from __future__ import annotations
 
+import threading
 import time
-from collections.abc import Sequence
+from collections import deque
+from collections.abc import Callable, Sequence
 
 import httpx
 
 from app.config import Configuration, get_configuration
 
-__all__ = ["EmbeddingClient", "EmbeddingError"]
+__all__ = ["EmbeddingClient", "EmbeddingError", "RateLimiter"]
 
 
 class EmbeddingError(RuntimeError):
     """调用向量接口失败或返回结果不合法。"""
 
 
+class RateLimiter:
+    """线程安全的滑动窗口限速器：任意 window 秒内最多放行 limit 次请求。"""
+
+    def __init__(
+        self,
+        limit: int,
+        window: float = 60.0,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        """记录限速阈值、时间窗口与时钟注入（便于测试）。"""
+        self.limit = max(1, limit)
+        self.window = window
+        self._clock = clock
+        self._sleep = sleep
+        self._timestamps: deque[float] = deque()
+        self._lock = threading.Lock()
+
+    def acquire(self) -> None:
+        """阻塞直到窗口内出现可用名额，并记录本次放行时间。"""
+        while True:
+            with self._lock:
+                now = self._clock()
+                while self._timestamps and now - self._timestamps[0] >= self.window:
+                    self._timestamps.popleft()
+                if len(self._timestamps) < self.limit:
+                    self._timestamps.append(now)
+                    return
+                wait = self.window - (now - self._timestamps[0])
+            self._sleep(max(wait, 0.001))
+
+
 class EmbeddingClient:
-    """把文本批量转成向量，负责鉴权、重试与维度校验。"""
+    """把文本批量转成向量，负责鉴权、限速、重试与维度校验。"""
 
     def __init__(
         self,
         settings: Configuration | None = None,
         *,
         transport: httpx.BaseTransport | None = None,
+        rpm: int | None = None,
     ) -> None:
-        """读取向量接口配置，准备地址、密钥、批大小与重试参数。"""
+        """读取向量接口配置，准备地址、密钥、批大小、限速与重试参数。"""
         self.settings = settings or get_configuration()
         self.model = self.settings.embedding_model
         self.dimension = self.settings.embedding_dimension
         self.batch_size = max(1, self.settings.embedding_batch_size)
+        self.rpm = max(1, rpm if rpm is not None else self.settings.embedding_rpm)
+        self._limiter = RateLimiter(self.rpm)
         self._api_key = self.settings.embedding_api_key.get_secret_value()
         self._url = self.settings.embedding_base_url.rstrip("/") + "/embeddings"
         self._timeout = self.settings.request_timeout
@@ -60,6 +99,7 @@ class EmbeddingClient:
         headers = {"Authorization": f"Bearer {self._api_key}"}
         last_error = ""
         for attempt in range(self._max_retries + 1):
+            self._limiter.acquire()
             try:
                 response = client.post(self._url, json=payload, headers=headers)
             except httpx.HTTPError as exc:

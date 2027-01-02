@@ -58,10 +58,12 @@ def _echo_result(result: IngestResult) -> None:
             typer.echo(f"  第 {line_no} 行《{title}》: {error}", err=True)
 
 
-async def _run_files(files: list[Path], batch_size: int | None, concurrency: int | None) -> bool:
+async def _run_files(
+    files: list[Path], batch_size: int | None, concurrency: int | None, rpm: int | None
+) -> bool:
     """依次导入所有 JSONL 文件，返回是否存在失败记录。"""
     await ensure_tables()
-    service = IngestService(batch_size=batch_size, concurrency=concurrency)
+    service = IngestService(batch_size=batch_size, concurrency=concurrency, rpm=rpm)
     failed = 0
     for index, path in enumerate(files, start=1):
         if len(files) > 1:
@@ -94,6 +96,12 @@ def ingest(
         min=1,
         help="并发向量化的文章数，默认取配置 EMBEDDING_CONCURRENCY",
     ),
+    rpm: int | None = typer.Option(
+        None,
+        "--rpm",
+        min=1,
+        help="向量接口每分钟请求上限，默认取配置 EMBEDDING_RPM",
+    ),
 ) -> None:
     """从 JSONL 导入文章（一行一篇）：缺失的写入文章表并向量化，已存在的跳过不重复处理。"""
     try:
@@ -101,7 +109,7 @@ def ingest(
         if not files:
             typer.echo(f"目录中没有 JSONL 文件: {jsonl_path}")
             return
-        has_failed = asyncio.run(_run_files(files, batch_size, concurrency))
+        has_failed = asyncio.run(_run_files(files, batch_size, concurrency, rpm))
     except typer.Exit:
         raise
     except Exception as exc:
