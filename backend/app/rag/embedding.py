@@ -3,7 +3,8 @@
 接口遵循 OpenAI 兼容协议：``POST {base_url}/embeddings``，请求体
 ``{"model": ..., "input": [...], "encoding_format": "float"}``（腾讯云网关要求显式指定
 float），响应 ``data[].embedding``。文本按配置的批大小分批请求，并保持与输入一致的顺序；
-每次请求（含重试）都先经过滑动窗口限速器，任意 60 秒内请求数不超过 ``EMBEDDING_RPM``。
+每次请求（含重试）都先经过滑动窗口限速器，任意 60 秒内请求数不超过 ``EMBEDDING_RPM``、
+估算输入 token 总量不超过 ``EMBEDDING_TPM``。
 """
 
 from __future__ import annotations
@@ -17,43 +18,87 @@ import httpx
 
 from app.config import Configuration, get_configuration
 
-__all__ = ["EmbeddingClient", "EmbeddingError", "RateLimiter"]
+__all__ = ["EmbeddingClient", "EmbeddingError", "RateLimiter", "estimate_batch_tokens", "estimate_tokens"]
+
+_MESSAGE_OVERHEAD_TOKENS = 4
+_ASCII_CHARS_PER_TOKEN = 4
 
 
 class EmbeddingError(RuntimeError):
     """调用向量接口失败或返回结果不合法。"""
 
 
+def estimate_tokens(text: str) -> int:
+    """估算单条文本的输入 token 数：非 ASCII 字符按 1 token，ASCII 非空白字符每 4 个 1 token，另计消息开销。"""
+    wide = 0
+    narrow = 0
+    for char in text:
+        if ord(char) < 128:
+            if not char.isspace():
+                narrow += 1
+        else:
+            wide += 1
+    return wide + (narrow + _ASCII_CHARS_PER_TOKEN - 1) // _ASCII_CHARS_PER_TOKEN + _MESSAGE_OVERHEAD_TOKENS
+
+
+def estimate_batch_tokens(texts: Sequence[str]) -> int:
+    """估算一批文本的输入 token 总数。"""
+    return sum(estimate_tokens(text) for text in texts)
+
+
 class RateLimiter:
-    """线程安全的滑动窗口限速器：任意 window 秒内最多放行 limit 次请求。"""
+    """线程安全的滑动窗口限速器：任意 window 秒内请求次数与 token 总量都不超过上限。"""
 
     def __init__(
         self,
         limit: int,
-        window: float = 60.0,
         *,
+        token_limit: int | None = None,
+        window: float = 60.0,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        """记录限速阈值、时间窗口与时钟注入（便于测试）。"""
+        """记录请求次数上限、token 上限、时间窗口与时钟注入（便于测试）。"""
         self.limit = max(1, limit)
+        self.token_limit = token_limit if token_limit and token_limit > 0 else None
         self.window = window
         self._clock = clock
         self._sleep = sleep
-        self._timestamps: deque[float] = deque()
+        self._events: deque[tuple[float, int]] = deque()
+        self._tokens = 0
         self._lock = threading.Lock()
 
-    def acquire(self) -> None:
-        """阻塞直到窗口内出现可用名额，并记录本次放行时间。"""
+    def acquire(self, tokens: int = 0) -> None:
+        """阻塞直到窗口内请求次数与 token 预算都够用，并记录本次放行。"""
+        weight = max(0, tokens)
+        if self.token_limit is not None and weight > self.token_limit:
+            raise ValueError(
+                f"单次请求估算 {weight} tokens 超过窗口上限 {self.token_limit}，请减小批大小或调高上限"
+            )
         while True:
             with self._lock:
                 now = self._clock()
-                while self._timestamps and now - self._timestamps[0] >= self.window:
-                    self._timestamps.popleft()
-                if len(self._timestamps) < self.limit:
-                    self._timestamps.append(now)
+                while self._events and now - self._events[0][0] >= self.window:
+                    _, expired = self._events.popleft()
+                    self._tokens -= expired
+                count_ok = len(self._events) < self.limit
+                token_ok = self.token_limit is None or self._tokens + weight <= self.token_limit
+                if count_ok and token_ok:
+                    self._events.append((now, weight))
+                    self._tokens += weight
                     return
-                wait = self.window - (now - self._timestamps[0])
+                if not count_ok:
+                    wait = self.window - (now - self._events[0][0])
+                else:
+                    assert self.token_limit is not None
+                    need = self._tokens + weight - self.token_limit
+                    wait = 0.001
+                    freed = 0
+                    for timestamp, event_tokens in self._events:
+                        freed += event_tokens
+                        if freed >= need:
+                            wait = self.window - (now - timestamp)
+                            break
             self._sleep(max(wait, 0.001))
 
 
@@ -66,6 +111,7 @@ class EmbeddingClient:
         *,
         transport: httpx.BaseTransport | None = None,
         rpm: int | None = None,
+        tpm: int | None = None,
     ) -> None:
         """读取向量接口配置，准备地址、密钥、批大小、限速与重试参数。"""
         self.settings = settings or get_configuration()
@@ -73,7 +119,8 @@ class EmbeddingClient:
         self.dimension = self.settings.embedding_dimension
         self.batch_size = max(1, self.settings.embedding_batch_size)
         self.rpm = max(1, rpm if rpm is not None else self.settings.embedding_rpm)
-        self._limiter = RateLimiter(self.rpm)
+        self.tpm = max(1, tpm if tpm is not None else self.settings.embedding_tpm)
+        self._limiter = RateLimiter(self.rpm, token_limit=self.tpm)
         self._api_key = self.settings.embedding_api_key.get_secret_value()
         self._url = self.settings.embedding_base_url.rstrip("/") + "/embeddings"
         self._timeout = self.settings.request_timeout
@@ -81,15 +128,33 @@ class EmbeddingClient:
         self._transport = transport
 
     def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
-        """批量把文本转成向量，按输入顺序返回。"""
+        """按批把文本转成向量，按输入顺序返回。"""
         if not texts:
             return []
         vectors: list[list[float]] = []
         with httpx.Client(timeout=self._timeout, transport=self._transport) as client:
-            for start in range(0, len(texts), self.batch_size):
-                batch = list(texts[start : start + self.batch_size])
+            for batch in self._build_batches(texts):
                 vectors.extend(self._embed_batch(client, batch))
         return vectors
+
+    def _build_batches(self, texts: Sequence[str]) -> list[list[str]]:
+        """按批大小与单次 token 预算切分文本，保证单次请求估算 token 不超过 TPM 上限。"""
+        batches: list[list[str]] = []
+        current: list[str] = []
+        current_tokens = 0
+        for text in texts:
+            tokens = estimate_tokens(text)
+            if current and (
+                len(current) >= self.batch_size or current_tokens + tokens > self.tpm
+            ):
+                batches.append(current)
+                current = []
+                current_tokens = 0
+            current.append(text)
+            current_tokens += tokens
+        if current:
+            batches.append(current)
+        return batches
 
     def _embed_batch(self, client: httpx.Client, batch: list[str]) -> list[list[float]]:
         """请求单个批次并校验返回数量与维度，仅对网络错误与 408/429/5xx 重试。"""
@@ -97,9 +162,10 @@ class EmbeddingClient:
             raise EmbeddingError("EMBEDDING_API_KEY 未配置，请在 .env 中设置")
         payload = {"model": self.model, "input": batch, "encoding_format": "float"}
         headers = {"Authorization": f"Bearer {self._api_key}"}
+        tokens = estimate_batch_tokens(batch)
         last_error = ""
         for attempt in range(self._max_retries + 1):
-            self._limiter.acquire()
+            self._limiter.acquire(tokens)
             try:
                 response = client.post(self._url, json=payload, headers=headers)
             except httpx.HTTPError as exc:

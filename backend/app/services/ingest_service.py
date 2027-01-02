@@ -1,8 +1,8 @@
 """JSONL 入库服务：一行 JSON 一篇文章，判重后写入文章表并向量化写入 LanceDB。
 
 入库分三段执行：先预加载文章表与向量表的已有身份判重，再并发调用向量接口（并发数由
-``EMBEDDING_CONCURRENCY`` 控制，速率由 ``EMBEDDING_RPM`` 限制），最后由单协程串行落库
-并按批写入 LanceDB。
+``EMBEDDING_CONCURRENCY`` 控制，请求频率与 token 速率分别由 ``EMBEDDING_RPM`` /
+``EMBEDDING_TPM`` 限制），最后由单协程串行落库并按批写入 LanceDB。
 """
 
 from __future__ import annotations
@@ -202,6 +202,7 @@ class IngestService:
         batch_size: int | None = None,
         concurrency: int | None = None,
         rpm: int | None = None,
+        tpm: int | None = None,
         articles: ArticleService | None = None,
         session_factory: async_sessionmaker[AsyncSession] | None = None,
     ) -> None:
@@ -210,7 +211,7 @@ class IngestService:
         if embedder is not None:
             self.embedder: Embedder = embedder
         else:
-            self.embedder = EmbeddingClient(self.settings, rpm=rpm).embed_texts
+            self.embedder = EmbeddingClient(self.settings, rpm=rpm, tpm=tpm).embed_texts
         self.store = store or LanceVectorStore(settings=self.settings)
         self.batch_size = max(1, batch_size or self.settings.embedding_batch_size)
         self.concurrency = max(1, concurrency or self.settings.embedding_concurrency)
