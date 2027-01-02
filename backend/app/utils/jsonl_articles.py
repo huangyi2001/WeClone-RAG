@@ -70,16 +70,21 @@ def normalize_publish_time(value: str) -> str:
 
 
 def parse_markdown_body(markdown: str) -> tuple[str, ...]:
-    """去掉 Markdown 开头的标题行与作者行，返回非空正文行作为切块。"""
-    lines: list[str] = []
+    """沿用原 Markdown 的一行切块：每行非空正文一个 chunk，丢弃标题行、作者行、分隔线后的评论区与空行。"""
+    chunks: list[str] = []
     for raw in str(markdown or "").splitlines():
         text = raw.strip()
-        if not text:
+        if text.startswith("---"):
+            break
+        if (
+            not text
+            or text.startswith("# ")
+            or text.startswith(">")
+            or _AUTHOR_LINE_RE.match(text)
+        ):
             continue
-        if not lines and (text.startswith("# ") or _AUTHOR_LINE_RE.match(text)):
-            continue
-        lines.append(text)
-    return tuple(lines)
+        chunks.append(text)
+    return tuple(chunks)
 
 
 def parse_jsonl_article(record: Mapping[str, Any], *, source: str) -> JsonlArticle:
