@@ -10,8 +10,9 @@ WeClone-RAG 是一个 Agent 对话项目：RAG 知识库 + 流式对话 + 用户
 
 - 后端：FastAPI + SQLAlchemy 2.0 async + Alembic + Pydantic v2
 - Agent：LangGraph，checkpoint 按 `DATABASE_URL` 使用 AsyncPostgresSaver / AsyncSqliteSaver，运行期配置走 RunnableConfig
-- 流式：内存事件总线 + SSE（`StreamBroker` 协议 + `InMemoryStreamBroker`，预留替换为 Redis Streams 的扩展位），producer 写事件、consumer 读事件并经 SSE 下发给前端
+- 流式：内存事件总线 + SSE（`StreamBroker` 协议 + `InMemoryStreamBroker`，预留替换为 Redis Streams 的扩展位），producer 写事件、consumer 读事件并经 SSE 下发给前端；模型通过 `astream` 真实 token 增量推送，`ChatAdmissionController` 控制全局并发生成上限、队列长度、单用户并发与排队上限并下发排队位置
 - 存储：PostgreSQL 或 SQLite（业务表、checkpoint、长期记忆；SQLite 相对路径按项目根目录解析）、LanceDB（本地向量库，目录 `LANCEDB_URI`，表 `kb_chunks` 与 `memories`）；当前流式事件不依赖 Redis
+- 并发与资源：数据库连接池参数化，SQLite 文件库开启 WAL/忙等待，对话路径只使用短会话不在整轮生成期间持有连接；RAG 检索走专用线程池并限制并发，联网搜索限制并发，LanceDB 表句柄按线程复用；对话轮次、单工具与工具调用均有超时，模型连续失败触发熔断快速失败
 - 鉴权：JWT（PyJWT，HS256，access + refresh），密码 bcrypt 哈希，refresh token 按 jti 落库并轮换，依赖注入 `get_current_user`；登录免密，不传密码时按用户名自动补随机密码建号
 - 模型：腾讯云 TokenHub，OpenAI 兼容协议，base_url 统一为 `https://tokenhub.tencentmaas.com/v1`（国内站，主地址不可用时备用 `https://tokenhub.tencentmaas.cn/v1`）
   - 对话：`hy4-flash`（Hy4.1 flash，1M 上下文）
@@ -24,13 +25,13 @@ WeClone-RAG 是一个 Agent 对话项目：RAG 知识库 + 流式对话 + 用户
 backend/app/
 ├── api/v1/          接口层（auth / users / chat / conversations / accounts）
 ├── schemas/         Pydantic 请求响应模型
-├── services/        服务层，承载业务编排（chat_service 对话编排 / chat_stream_service 流式推送 / conversation_service 历史对话 / usage_service token 统计 / feedback_service 意见反馈 / auth_service / style_service 等）
+├── services/        服务层，承载业务编排（chat_service 对话编排 / chat_stream_service 流式推送 / chat_admission 准入与排队 / conversation_service 历史对话 / usage_service token 统计 / feedback_service 意见反馈 / auth_service / style_service 等）
 ├── agents/          LangGraph：state / graph / tools / prompts / checkpoint；含博主风格助手 blogger_style.py、ReAct 工具 tools.py、对话命名助手 chat_assistant.py、对话图 graph.py
-├── streaming/       流式事件：broker.py（StreamBroker 协议与内存实现）、sse.py（事件格式与 SSE 生成器）
+├── streaming/       流式事件：broker.py（StreamBroker 协议与内存实现，已关闭流过期清理）、sse.py（事件格式与 SSE 生成器）
 ├── rag/             向量接口客户端 embedding.py 与 LanceDB 封装 vector_store.py
 ├── memory/          长期记忆抽取、存储、召回
 ├── models/          SQLAlchemy ORM（users / refresh_tokens / conversations / articles / blogger_styles / user_usage_stats / thread_usage_stats / feedbacks）
-├── core/            基础设施：security / db / checkpoint / chat_model / web_search / logging / exceptions（redis / rate_limit 待建）
+├── core/            基础设施：security / db / checkpoint / chat_model / web_search / logging / concurrency / exceptions（redis / rate_limit 待建）
 ├── workers/         后台任务：ingest_worker / memory_worker
 ├── utils/           辅助模块：JSONL 文章解析与文件扫描
 ├── dependencies.py  get_db / get_current_user / get_chat_service
@@ -78,9 +79,11 @@ scripts/  docs/
 
 `TokenResponse`：`{access_token, refresh_token, token_type="bearer", expires_in}`，`expires_in` 为 access token 秒数。
 
-`ChatResponse`：`{thread_id, title, account, answer, style_prompt, tool_calls:[{name, arguments, success}], rag_hits, articles:[{title, time}], web_results:[{title, url, site, date, passage}], errors, token_usage:{prompt_tokens, completion_tokens, total_tokens}}`，`tool_calls` 按模型触发顺序记录本轮调用过的工具，`errors` 收集工具失败信息；流式 `done` 事件字段与 `ChatResponse` 一致。
+`ChatResponse`：`{thread_id, title, account, answer, style_prompt, tool_calls:[{name, arguments, success}], rag_hits, articles:[{title, time}], web_results:[{title, url, site, date, passage}], errors, token_usage:{prompt_tokens, completion_tokens, total_tokens}}`，`tool_calls` 按模型触发顺序记录本轮调用过的工具，`errors` 收集工具失败信息。
 
-对话接口错误码：`account_required` 400（首轮缺公众号）、`account_mismatch` 400（续聊传入的公众号与当前会话不一致）、`conversation_not_found` 404（thread_id 不存在或不属于当前用户）、`checkpoint_unavailable` 503（短期记忆存储不可用）、`llm_error` 502。
+流式事件：`status`（含 `stage`/`message`，排队时 `stage=queued` 并带 `position`、`wait_seconds`）、`delta`（`{text}` 模型文本增量）、`done`、`error`（`{code, message}`）、`cancelled`。`done` 事件为轻量结果：`{thread_id, title, account, answer, tool_calls, rag_count, article_count, web_count, errors, token_usage}`，不含 `style_prompt` 与检索/搜索明细。
+
+对话接口错误码：`account_required` 400（首轮缺公众号）、`account_mismatch` 400（续聊传入的公众号与当前会话不一致）、`conversation_not_found` 404（thread_id 不存在或不属于当前用户）、`checkpoint_unavailable` 503（短期记忆存储不可用）、`llm_error` 502、`server_busy` 429（全局并发或队列已满/单用户超出并发与排队上限）、`queue_timeout` 429（排队超时，流式请求通过 `error` 事件下发）、`turn_timeout` 504（整轮生成超时）。
 
 ## 代码风格
 
