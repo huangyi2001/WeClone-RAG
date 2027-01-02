@@ -68,38 +68,34 @@ async def search_articles(title: str, runtime: ToolRuntime[ChatContext]) -> str:
     logger.info("tools | search_articles 获取文章标题：{}", title)
     await context.emit("status", stage="tool", tool="search_articles", message="正在获取公众号文章全文…")
     try:
-        rows = await context.article_service.get_by_title(context.session, account, title)
+        async with context.session_factory() as session:
+            rows = await context.article_service.get_by_title(session, account, title)
+            articles = [{"title": row.title, "time": _format_time(row.published_at)} for row in rows]
+            payloads = [
+                {
+                    "title": row.title,
+                    "time": _format_time(row.published_at),
+                    "link": row.link,
+                    "content": row.content,
+                }
+                for row in rows
+            ]
     except Exception as exc:
         error = _format_error(exc)
         context.trace.mark_failed(record)
         context.trace.add_error("search_articles", error)
         logger.warning("tools | search_articles 失败：{}", error)
         return ARTICLES_ERROR_PROMPT.format(error=error)
-    articles = [
-        {"title": row.title, "time": _format_time(row.published_at)} for row in rows
-    ]
     context.trace.articles.extend(articles)
-    logger.info("tools | search_articles 返回 {} 篇", len(rows))
+    logger.info("tools | search_articles 返回 {} 篇", len(payloads))
     await context.emit(
         "status",
         stage="tool_done",
         tool="search_articles",
         message="公众号文章获取完成",
-        count=len(rows),
+        count=len(payloads),
     )
-    return format_articles(
-        account=account,
-        title=title,
-        articles=[
-            {
-                "title": row.title,
-                "time": _format_time(row.published_at),
-                "link": row.link,
-                "content": row.content,
-            }
-            for row in rows
-        ],
-    )
+    return format_articles(account=account, title=title, articles=payloads)
 
 
 @tool

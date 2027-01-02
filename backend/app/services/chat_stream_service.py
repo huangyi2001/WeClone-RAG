@@ -149,13 +149,17 @@ class ChatStreamService:
                 conversation = await session.get(Conversation, thread_id)
                 if conversation is None or conversation.user_id != user_id:
                     raise NotFoundError("对话不存在", code="conversation_not_found")
-                result = await self.chat_service.run_conversation(
-                    session,
-                    conversation=conversation,
-                    is_new=is_new,
-                    text=text,
-                    on_event=emit,
-                )
+                account = conversation.account
+                initial_title = conversation.title
+            result = await self.chat_service.run_conversation(
+                thread_id=thread_id,
+                user_id=user_id,
+                account=account,
+                is_new=is_new,
+                text=text,
+                initial_title=initial_title,
+                on_event=emit,
+            )
             await self._publish(
                 stream_id,
                 "status",

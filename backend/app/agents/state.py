@@ -10,7 +10,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.chat_model import TokenUsage
 from app.core.web_search import WebSearcher
@@ -75,11 +75,11 @@ class ChatState(TypedDict, total=False):
 
 
 class ChatContext(BaseModel):
-    """单次对话运行上下文：数据库会话、模型、各服务与工具轨迹，不参与状态持久化。"""
+    """单次对话运行上下文：短会话工厂、模型、各服务与工具轨迹，不参与状态持久化。"""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    session: AsyncSession
+    session_factory: SkipValidation[async_sessionmaker[AsyncSession]]
     llm: SkipValidation[BaseChatModel]
     style_service: SkipValidation[StyleService]
     article_service: SkipValidation[ArticleService]

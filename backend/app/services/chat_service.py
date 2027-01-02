@@ -9,7 +9,7 @@ from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.base import BaseCheckpointSaver
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.chat_assistant import ConversationNamer
 from app.agents.graph import build_chat_graph
@@ -17,6 +17,7 @@ from app.agents.state import ChatContext, EventCallback, ToolTrace
 from app.config import Configuration, get_configuration
 from app.core.chat_model import LLMError, TokenUsage, create_chat_model
 from app.core.checkpoint import CheckpointerError, get_checkpointer
+from app.core.db import get_session_factory
 from app.core.exceptions import AppError, BadRequestError, NotFoundError
 from app.core.logging import logger
 from app.core.web_search import WebSearcher, YuanbaoSearchClient
@@ -80,10 +81,11 @@ class ChatService:
         namer: ConversationNamer | None = None,
         usage_service: UsageService | None = None,
         graph: Any | None = None,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
         rag_top_k: int = DEFAULT_RAG_TOP_K,
         web_count: int | None = None,
     ) -> None:
-        """读取配置并装配默认服务，对话模型、命名助手与图延迟创建便于测试注入。"""
+        """读取配置并装配默认服务，对话模型、命名助手、图与会话工厂便于测试注入。"""
         self.settings = settings or get_configuration()
         self._llm = llm
         self._checkpointer = checkpointer
@@ -96,8 +98,16 @@ class ChatService:
         self._graph = graph
         self._compiled_graph: Any | None = None
         self._compiled_checkpointer: BaseCheckpointSaver | None = None
+        self._session_factory = session_factory
         self.rag_top_k = max(1, rag_top_k)
         self.web_count = max(1, web_count or self.settings.yuanbao_search_count)
+
+    @property
+    def session_factory(self) -> async_sessionmaker[AsyncSession]:
+        """返回对话过程使用的短会话工厂，未注入时取项目默认工厂。"""
+        if self._session_factory is None:
+            self._session_factory = get_session_factory()
+        return self._session_factory
 
     @property
     def llm(self) -> BaseChatModel:
@@ -136,23 +146,25 @@ class ChatService:
 
     async def run_conversation(
         self,
-        session: AsyncSession,
         *,
-        conversation: Conversation,
+        thread_id: str,
+        user_id: uuid.UUID,
+        account: str,
         is_new: bool,
         text: str,
+        initial_title: str = "",
         on_event: EventCallback | None = None,
     ) -> ChatResult:
-        """在已有会话上执行一轮对话：跑 ReAct 图、首轮生成标题、刷新会话时间并提交事务。"""
+        """在指定会话上执行一轮对话：跑 ReAct 图、首轮生成标题、用短会话记录用量并刷新会话。"""
         logger.info(
             "chat | {}会话 thread_id={}，公众号={}",
             "新建" if is_new else "续聊",
-            conversation.thread_id,
-            conversation.account,
+            thread_id,
+            account,
         )
         trace = ToolTrace()
         context = ChatContext(
-            session=session,
+            session_factory=self.session_factory,
             llm=self.llm,
             style_service=self.style_service,
             article_service=self.article_service,
@@ -165,38 +177,43 @@ class ChatService:
         )
         graph = await self.resolve_graph()
         logger.info("chat | 对话图就绪，开始执行")
-        config = self.settings.runnable_config(thread_id=conversation.thread_id)
+        config = self.settings.runnable_config(thread_id=thread_id)
         try:
             state = await graph.ainvoke(
-                {"account": conversation.account, "input": text},
+                {"account": account, "input": text},
                 config=config,
                 context=context,
             )
         except LLMError as exc:
             raise AppError(f"大模型调用失败: {exc}", code="llm_error", status_code=502) from exc
 
+        title = initial_title
         if is_new:
-            conversation.title = await self.namer.name(text)
-            logger.info("chat | 对话标题：{}", conversation.title)
-        await self.usage_service.record(
-            session,
-            user_id=conversation.user_id,
-            thread_id=conversation.thread_id,
-            account=conversation.account,
-            usage=context.usage,
-        )
+            title = await self.namer.name(text)
+            logger.info("chat | 对话标题：{}", title)
         logger.info(
             "chat | token 消耗 总计={}（输入={}，输出={}）",
             context.usage.total_tokens,
             context.usage.prompt_tokens,
             context.usage.completion_tokens,
         )
-        conversation.updated_at = datetime.now(timezone.utc)
-        await session.commit()
+        async with self.session_factory() as session:
+            await self.usage_service.record(
+                session,
+                user_id=user_id,
+                thread_id=thread_id,
+                account=account,
+                usage=context.usage,
+            )
+            stored = await session.get(Conversation, thread_id)
+            if stored is not None:
+                stored.title = title
+                stored.updated_at = datetime.now(timezone.utc)
+            await session.commit()
         return ChatResult(
-            thread_id=conversation.thread_id,
-            title=conversation.title,
-            account=conversation.account,
+            thread_id=thread_id,
+            title=title,
+            account=account,
             answer=str(state.get("answer", "")),
             style_prompt=str(state.get("style_prompt", "")),
             tool_calls=trace.call_dicts(),
@@ -224,11 +241,18 @@ class ChatService:
             account=account,
             thread_id=thread_id,
         )
+        target_thread = conversation.thread_id
+        owner_id = conversation.user_id
+        name = conversation.account
+        initial_title = conversation.title
+        await session.commit()
         return await self.run_conversation(
-            session,
-            conversation=conversation,
+            thread_id=target_thread,
+            user_id=owner_id,
+            account=name,
             is_new=is_new,
             text=input.strip(),
+            initial_title=initial_title,
         )
 
     async def delete_thread_state(self, thread_id: str) -> None:
