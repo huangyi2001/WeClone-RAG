@@ -19,6 +19,24 @@ __all__ = ["RagHit", "RagService"]
 Embedder = Callable[[Sequence[str]], list[list[float]]]
 
 
+def _escape_filter(value: str) -> str:
+    """转义 LanceDB 过滤条件中的单引号。"""
+    return value.replace("'", "''")
+
+
+def _build_where(where: str | None, account: str | None) -> str | None:
+    """合并调用方过滤条件与公众号限定条件，返回 LanceDB where 表达式。"""
+    clauses: list[str] = []
+    if where and where.strip():
+        clauses.append(f"({where})")
+    name = (account or "").strip()
+    if name:
+        clauses.append(f"account = '{_escape_filter(name)}'")
+    if not clauses:
+        return None
+    return " AND ".join(clauses)
+
+
 @dataclass(frozen=True, slots=True)
 class RagHit:
     """一条检索命中结果，before / after 为命中行在原文中的上下相邻行，link 为原文链接。"""
@@ -88,6 +106,7 @@ class RagService:
         *,
         top_k: int = 5,
         where: str | None = None,
+        account: str | None = None,
         context_lines: int = 0,
     ) -> list[RagHit]:
         """在专用线程池中执行同步检索，并限制同时进行的检索数量。"""
@@ -95,7 +114,14 @@ class RagService:
             loop = asyncio.get_running_loop()
             return await loop.run_in_executor(
                 self.executor,
-                partial(self.search, query, top_k=top_k, where=where, context_lines=context_lines),
+                partial(
+                    self.search,
+                    query,
+                    top_k=top_k,
+                    where=where,
+                    account=account,
+                    context_lines=context_lines,
+                ),
             )
 
     def search(
@@ -104,9 +130,10 @@ class RagService:
         *,
         top_k: int = 5,
         where: str | None = None,
+        account: str | None = None,
         context_lines: int = 0,
     ) -> list[RagHit]:
-        """把查询文本向量化，返回距离最近的 top_k 条知识块，context_lines > 0 时附带上下各 N 行原文。"""
+        """把查询文本向量化，返回距离最近的 top_k 条知识块；指定 account 时只检索该公众号，context_lines > 0 时附带上下文。"""
         text = query.strip()
         if not text:
             raise ValueError("查询文本不能为空")
@@ -117,7 +144,7 @@ class RagService:
         if len(vector) != self.store.dimension:
             raise ValueError(f"查询向量维度不符: 期望 {self.store.dimension}，实际 {len(vector)}")
 
-        rows = self.store.search(vector, limit=top_k, where=where)
+        rows = self.store.search(vector, limit=top_k, where=_build_where(where, account))
         hits = [
             RagHit(
                 id=str(row.get("id", "")),

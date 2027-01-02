@@ -27,17 +27,19 @@ RAG_CONTEXT_LINES = 3
 
 @tool
 async def search_rag(query: str, runtime: ToolRuntime[ChatContext]) -> str:
-    """检索公众号知识库（RAG）的零散片段，适合查具体观点、案例、金句与细节论据；每条命中会附带原文上下各 3 行上下文。query 为检索词或问句。"""
+    """检索当前公众号知识库（RAG）的零散片段，适合查具体观点、案例、金句与细节论据；每条命中会附带原文上下各 3 行上下文。query 为检索词或问句。"""
     context = runtime.context
+    account = str(runtime.state.get("account") or "").strip()
     arguments: dict[str, Any] = {"query": query}
     record = context.trace.start_call("search_rag", arguments)
-    logger.info("tools | search_rag 查询：{}", query)
+    logger.info("tools | search_rag 查询：{}（公众号={}）", query, account)
     await context.emit("status", stage="tool", tool="search_rag", message="正在检索知识库…")
     try:
         hits = await asyncio.wait_for(
             context.rag_service.asearch(
                 query,
                 top_k=context.rag_top_k,
+                account=account,
                 context_lines=RAG_CONTEXT_LINES,
             ),
             timeout=_tool_timeout(context),
