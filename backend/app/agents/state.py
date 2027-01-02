@@ -89,6 +89,9 @@ class ChatContext(BaseModel):
     trace: ToolTrace
     rag_top_k: int = 5
     web_count: int = 5
+    tool_timeout_seconds: float = 30.0
+    history_max_turns: int = 6
+    article_content_max_chars: int = 15000
     on_event: SkipValidation[EventCallback | None] = None
     on_delta: SkipValidation[DeltaCallback | None] = None
     usage: TokenUsage = Field(default_factory=TokenUsage)

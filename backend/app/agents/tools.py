@@ -34,10 +34,13 @@ async def search_rag(query: str, runtime: ToolRuntime[ChatContext]) -> str:
     logger.info("tools | search_rag 查询：{}", query)
     await context.emit("status", stage="tool", tool="search_rag", message="正在检索知识库…")
     try:
-        hits = await context.rag_service.asearch(
-            query,
-            top_k=context.rag_top_k,
-            context_lines=RAG_CONTEXT_LINES,
+        hits = await asyncio.wait_for(
+            context.rag_service.asearch(
+                query,
+                top_k=context.rag_top_k,
+                context_lines=RAG_CONTEXT_LINES,
+            ),
+            timeout=_tool_timeout(context),
         )
     except Exception as exc:
         error = _format_error(exc)
@@ -69,14 +72,17 @@ async def search_articles(title: str, runtime: ToolRuntime[ChatContext]) -> str:
     await context.emit("status", stage="tool", tool="search_articles", message="正在获取公众号文章全文…")
     try:
         async with context.session_factory() as session:
-            rows = await context.article_service.get_by_title(session, account, title)
+            rows = await asyncio.wait_for(
+                context.article_service.get_by_title(session, account, title),
+                timeout=_tool_timeout(context),
+            )
             articles = [{"title": row.title, "time": _format_time(row.published_at)} for row in rows]
             payloads = [
                 {
                     "title": row.title,
                     "time": _format_time(row.published_at),
                     "link": row.link,
-                    "content": row.content,
+                    "content": _truncate_content(row.content, context.article_content_max_chars),
                 }
                 for row in rows
             ]
@@ -107,7 +113,10 @@ async def search_yuanbao(query: str, runtime: ToolRuntime[ChatContext]) -> str:
     logger.info("tools | search_yuanbao 查询：{}", query)
     await context.emit("status", stage="tool", tool="search_yuanbao", message="正在联网搜索…")
     try:
-        results = await context.web_search.search(query, count=context.web_count)
+        results = await asyncio.wait_for(
+            context.web_search.search(query, count=context.web_count),
+            timeout=_tool_timeout(context),
+        )
     except Exception as exc:
         error = _format_error(exc)
         context.trace.mark_failed(record)
@@ -137,6 +146,22 @@ def _format_time(value: datetime | None) -> str:
     return value.strftime("%Y-%m-%d %H:%M")
 
 
+def _tool_timeout(context: ChatContext) -> float:
+    """返回单个工具执行的超时秒数，最小保留 0.1 秒。"""
+    return max(0.1, float(context.tool_timeout_seconds))
+
+
+def _truncate_content(content: str, max_chars: int) -> str:
+    """截断过长的文章正文，保留前 max_chars 个字符并标注已截断。"""
+    text = content or ""
+    limit = int(max_chars)
+    if limit <= 0 or len(text) <= limit:
+        return text
+    return f"{text[:limit]}…（原文共 {len(text)} 字，已截断）"
+
+
 def _format_error(exc: Exception) -> str:
-    """把工具执行异常格式化成简短的错误描述。"""
+    """把工具执行异常格式化成简短的错误描述，超时给出可读提示。"""
+    if isinstance(exc, TimeoutError):
+        return "执行超时"
     return f"{type(exc).__name__}: {exc}"

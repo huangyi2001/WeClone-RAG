@@ -74,7 +74,7 @@ async def agent_node(state: ChatState, runtime: Runtime[ChatContext]) -> dict[st
             )
         )
     ]
-    history = list(state.get("messages", []))
+    history = _trim_history(list(state.get("messages", [])), context.history_max_turns)
     messages.extend(history)
     model: Runnable[Any, Any] = context.llm
     if _tool_rounds(history) < MAX_TOOL_ROUNDS:
@@ -145,6 +145,15 @@ def get_chat_graph() -> CompiledStateGraph:
     if _CHAT_GRAPH is None:
         _CHAT_GRAPH = build_chat_graph()
     return _CHAT_GRAPH
+
+
+def _trim_history(messages: Sequence[AnyMessage], max_turns: int) -> list[AnyMessage]:
+    """只保留最近 max_turns 轮消息（以 HumanMessage 为边界切分），避免历史上下文无限增长。"""
+    limit = max(1, int(max_turns))
+    human_indices = [index for index, message in enumerate(messages) if isinstance(message, HumanMessage)]
+    if len(human_indices) <= limit:
+        return list(messages)
+    return list(messages[human_indices[-limit] :])
 
 
 def _tool_rounds(messages: Sequence[AnyMessage]) -> int:

@@ -174,6 +174,9 @@ class ChatService:
             trace=trace,
             rag_top_k=self.rag_top_k,
             web_count=self.web_count,
+            tool_timeout_seconds=self.settings.chat_tool_timeout_seconds,
+            history_max_turns=self.settings.chat_history_max_turns,
+            article_content_max_chars=self.settings.article_content_max_chars,
             on_event=on_event,
             on_delta=on_delta,
         )
