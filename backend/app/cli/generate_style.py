@@ -37,22 +37,21 @@ async def _generate(accounts: list[str] | None) -> tuple[int, list[tuple[str, st
     failed: list[tuple[str, str]] = []
     async with get_session_factory()() as session:
         targets = await _missing_accounts(session, only)
-        if not targets:
-            typer.echo("没有需要生成风格提示词的公众号")
-            return 0, failed
-        total = len(targets)
-        for index, name in enumerate(targets, start=1):
-            try:
-                record = await service.get_or_generate(session, name)
-            except Exception as exc:
-                await session.rollback()
-                failed.append((name, f"{type(exc).__name__}: {exc}"))
-                typer.echo(f"[{index}/{total}] {name}: 生成失败（{failed[-1][1]}）", err=True)
-                continue
-            generated += 1
-            typer.echo(
-                f"[{index}/{total}] {name}: 已生成（评分 {record.score}，使用文章 {record.article_count} 篇）"
-            )
+    if not targets:
+        typer.echo("没有需要生成风格提示词的公众号")
+        return 0, failed
+    total = len(targets)
+    for index, name in enumerate(targets, start=1):
+        try:
+            record = await service.get_or_generate(name)
+        except Exception as exc:
+            failed.append((name, f"{type(exc).__name__}: {exc}"))
+            typer.echo(f"[{index}/{total}] {name}: 生成失败（{failed[-1][1]}）", err=True)
+            continue
+        generated += 1
+        typer.echo(
+            f"[{index}/{total}] {name}: 已生成（评分 {record.score}，使用文章 {record.article_count} 篇）"
+        )
     return generated, failed
 
 

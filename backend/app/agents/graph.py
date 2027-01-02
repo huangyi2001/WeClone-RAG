@@ -52,7 +52,7 @@ async def load_style_node(state: ChatState, runtime: Runtime[ChatContext]) -> di
     account = state["account"]
     logger.info("load_style | 获取博主「{}」风格提示词", account)
     await context.emit("status", stage="load_style", message="正在加载博主对话风格…")
-    prompt = await context.style_service.get_prompt(context.session, account)
+    prompt = await context.style_service.get_prompt(account)
     logger.info("load_style | 风格提示词就绪（{} 字）", len(prompt))
     await context.emit("status", stage="style_ready", message="博主对话风格已就绪")
     return {"style_prompt": prompt}

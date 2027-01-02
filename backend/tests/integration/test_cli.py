@@ -198,22 +198,23 @@ def test_generate_style_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         def __init__(self, **_: object) -> None:
             """忽略构造参数。"""
 
-        async def get_or_generate(self, session, account: str) -> SimpleNamespace:
+        async def get_or_generate(self, account: str, **_: object) -> SimpleNamespace:
             """模拟生成：坏账号抛错，其它账号写入一条风格记录。"""
             if account == "坏账号":
                 raise RuntimeError("模型不可用")
             generated.append(account)
-            session.add(
-                BloggerStyle(
-                    account=account,
-                    prompt="提示词",
-                    score=90,
-                    score_reason="不错",
-                    article_count=1,
-                    model="fake",
+            async with get_session_factory()() as session:
+                session.add(
+                    BloggerStyle(
+                        account=account,
+                        prompt="提示词",
+                        score=90,
+                        score_reason="不错",
+                        article_count=1,
+                        model="fake",
+                    )
                 )
-            )
-            await session.commit()
+                await session.commit()
             return SimpleNamespace(score=90, article_count=1)
 
     monkeypatch.setattr("app.cli.generate_style.StyleService", FakeStyleService)
