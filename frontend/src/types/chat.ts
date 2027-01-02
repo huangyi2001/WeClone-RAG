@@ -79,11 +79,10 @@ export interface ChatDonePayload {
   title: string
   account: string
   answer: string
-  style_prompt: string
   tool_calls: ToolCall[]
-  rag_hits: RagHit[]
-  articles: ArticleRef[]
-  web_results: WebResult[]
+  rag_count: number
+  article_count: number
+  web_count: number
   errors: string[]
   token_usage: TokenUsage
 }

@@ -203,7 +203,7 @@ class ChatStreamService:
                 on_event=emit,
                 on_delta=emit_delta,
             )
-            await self._publish(stream_id, "done", result.to_dict())
+            await self._publish(stream_id, "done", result.to_stream_dict())
             logger.info("stream | 流式对话完成 stream_id={} thread_id={}", stream_id, thread_id)
         except asyncio.CancelledError:
             logger.info("stream | 生成已取消 stream_id={} thread_id={}", stream_id, thread_id)

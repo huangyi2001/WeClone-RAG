@@ -50,7 +50,7 @@ class ChatResult:
     token_usage: TokenUsage
 
     def to_dict(self) -> dict[str, Any]:
-        """转成与对话接口响应一致的字典，供流式 done 事件下发。"""
+        """转成与对话接口响应一致的字典，供非流式接口使用。"""
         return {
             "thread_id": self.thread_id,
             "title": self.title,
@@ -61,6 +61,21 @@ class ChatResult:
             "rag_hits": self.rag_hits,
             "articles": self.articles,
             "web_results": self.web_results,
+            "errors": self.errors,
+            "token_usage": self.token_usage.as_dict(),
+        }
+
+    def to_stream_dict(self) -> dict[str, Any]:
+        """转成流式 done 事件的轻量字典，省略风格提示词与检索明细等大字段。"""
+        return {
+            "thread_id": self.thread_id,
+            "title": self.title,
+            "account": self.account,
+            "answer": self.answer,
+            "tool_calls": self.tool_calls,
+            "rag_count": len(self.rag_hits),
+            "article_count": len(self.articles),
+            "web_count": len(self.web_results),
             "errors": self.errors,
             "token_usage": self.token_usage.as_dict(),
         }

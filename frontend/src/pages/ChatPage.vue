@@ -223,9 +223,9 @@ async function handleSend(text: string): Promise<void> {
           target.status = ''
           target.meta = {
             toolCalls: payload.tool_calls.length,
-            ragCount: payload.rag_hits.length,
-            articleCount: payload.articles.length,
-            webCount: payload.web_results.length,
+            ragCount: payload.rag_count,
+            articleCount: payload.article_count,
+            webCount: payload.web_count,
             tokens: payload.token_usage?.total_tokens ?? 0,
           }
           if (isNew) {
