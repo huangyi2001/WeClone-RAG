@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
 from openai import OpenAIError
@@ -26,6 +26,7 @@ __all__ = [
     "invoke_message",
     "invoke_structured",
     "invoke_text",
+    "stream_message",
 ]
 
 STRUCTURED_OUTPUT_METHOD = "json_mode"
@@ -102,6 +103,7 @@ def create_chat_model(settings: Configuration | None = None) -> ChatOpenAI:
         temperature=settings.llm_temperature,
         timeout=settings.request_timeout,
         max_retries=settings.max_retries,
+        stream_usage=True,
     )
 
 
@@ -126,6 +128,29 @@ async def invoke_message(
     if not isinstance(response, AIMessage):
         raise LLMError(f"对话模型返回了非 AI 消息: {type(response).__name__}")
     return response
+
+
+async def stream_message(
+    model: Runnable[Any, Any],
+    messages: Sequence[BaseMessage],
+    on_delta: Callable[[str], Awaitable[None]] | None = None,
+) -> AIMessage:
+    """流式调用模型并累积完整响应，同时把文本增量逐段回调给调用方。"""
+    full: AIMessageChunk | None = None
+    try:
+        async for chunk in model.astream(messages):
+            if not isinstance(chunk, AIMessageChunk):
+                continue
+            full = chunk if full is None else full + chunk
+            if on_delta is not None and not chunk.tool_call_chunks:
+                text = _message_text(chunk)
+                if text:
+                    await on_delta(text)
+    except OpenAIError as exc:
+        raise _translate_openai_error(exc) from exc
+    if full is None:
+        raise LLMError("对话模型未返回内容")
+    return full
 
 
 async def invoke_structured(

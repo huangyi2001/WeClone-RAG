@@ -17,10 +17,7 @@ from app.models import Conversation
 from app.services.chat_service import ChatService
 from app.streaming import StreamBroker
 
-__all__ = ["ChatStreamService", "StreamStartResult", "split_answer"]
-
-DEFAULT_CHUNK_SIZE = 8
-DEFAULT_CHUNK_DELAY = 0.02
+__all__ = ["ChatStreamService", "StreamStartResult"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,15 +38,11 @@ class ChatStreamService:
         chat_service: ChatService,
         broker: StreamBroker,
         session_factory: async_sessionmaker[AsyncSession] | None = None,
-        chunk_size: int = DEFAULT_CHUNK_SIZE,
-        chunk_delay: float = DEFAULT_CHUNK_DELAY,
     ) -> None:
-        """注入对话服务、事件总线与会话工厂，分片参数用于控制回答推送节奏。"""
+        """注入对话服务、事件总线与会话工厂。"""
         self.chat_service = chat_service
         self.broker = broker
         self._session_factory = session_factory
-        self.chunk_size = max(1, chunk_size)
-        self.chunk_delay = max(0.0, chunk_delay)
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._meta: dict[str, tuple[str, bool]] = {}
 
@@ -133,11 +126,26 @@ class ChatStreamService:
         text: str,
         is_new: bool,
     ) -> None:
-        """后台任务：运行对话图、转发阶段事件、分片推送最终回答并发送终止事件。"""
+        """后台任务：运行对话图、转发阶段事件、实时推送回答增量并发送终止事件。"""
+        generating = False
 
         async def emit(event_type: str, data: dict[str, Any]) -> None:
             """把对话图节点发出的事件转发到当前流。"""
             await self._publish(stream_id, event_type, data)
+
+        async def emit_delta(text: str) -> None:
+            """把模型输出的文本增量立即写入当前流，首次输出前补发阶段事件。"""
+            nonlocal generating
+            if not text:
+                return
+            if not generating:
+                generating = True
+                await self._publish(
+                    stream_id,
+                    "status",
+                    {"stage": "generating", "message": "正在输出回答…"},
+                )
+            await self._publish(stream_id, "delta", {"text": text})
 
         try:
             await self._publish(
@@ -159,16 +167,8 @@ class ChatStreamService:
                 text=text,
                 initial_title=initial_title,
                 on_event=emit,
+                on_delta=emit_delta,
             )
-            await self._publish(
-                stream_id,
-                "status",
-                {"stage": "generating", "message": "正在输出回答…"},
-            )
-            for piece in split_answer(result.answer, self.chunk_size):
-                await self._publish(stream_id, "delta", {"text": piece})
-                if self.chunk_delay > 0:
-                    await asyncio.sleep(self.chunk_delay)
             await self._publish(stream_id, "done", result.to_dict())
             logger.info("stream | 流式对话完成 stream_id={} thread_id={}", stream_id, thread_id)
         except asyncio.CancelledError:
@@ -239,9 +239,3 @@ class ChatStreamService:
                 logger.warning("stream | 后台任务异常 stream_id={}：{}", stream_id, error)
 
         return _remove
-
-
-def split_answer(text: str, size: int) -> list[str]:
-    """把回答按固定字符数切分为流式片段，空文本返回空列表。"""
-    step = max(1, int(size))
-    return [text[index : index + step] for index in range(0, len(text), step)]

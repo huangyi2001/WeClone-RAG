@@ -18,9 +18,10 @@ from app.services.article_service import ArticleService
 from app.services.rag_service import RagService
 from app.services.style_service import StyleService
 
-__all__ = ["ChatContext", "ChatState", "EventCallback", "ToolCallRecord", "ToolTrace"]
+__all__ = ["ChatContext", "ChatState", "DeltaCallback", "EventCallback", "ToolCallRecord", "ToolTrace"]
 
 EventCallback = Callable[[str, dict[str, Any]], Awaitable[None]]
+DeltaCallback = Callable[[str], Awaitable[None]]
 
 
 @dataclass(slots=True)
@@ -89,9 +90,15 @@ class ChatContext(BaseModel):
     rag_top_k: int = 5
     web_count: int = 5
     on_event: SkipValidation[EventCallback | None] = None
+    on_delta: SkipValidation[DeltaCallback | None] = None
     usage: TokenUsage = Field(default_factory=TokenUsage)
 
     async def emit(self, event_type: str, **data: Any) -> None:
         """向事件回调发送一条过程事件（供流式推送展示阶段进度），未接入时静默忽略。"""
         if self.on_event is not None:
             await self.on_event(event_type, data)
+
+    async def emit_delta(self, text: str) -> None:
+        """向事件回调发送一段回答文本增量，未接入时静默忽略。"""
+        if self.on_delta is not None and text:
+            await self.on_delta(text)

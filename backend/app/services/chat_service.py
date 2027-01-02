@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.chat_assistant import ConversationNamer
 from app.agents.graph import build_chat_graph
-from app.agents.state import ChatContext, EventCallback, ToolTrace
+from app.agents.state import ChatContext, DeltaCallback, EventCallback, ToolTrace
 from app.config import Configuration, get_configuration
 from app.core.chat_model import LLMError, TokenUsage, create_chat_model
 from app.core.checkpoint import CheckpointerError, get_checkpointer
@@ -154,6 +154,7 @@ class ChatService:
         text: str,
         initial_title: str = "",
         on_event: EventCallback | None = None,
+        on_delta: DeltaCallback | None = None,
     ) -> ChatResult:
         """在指定会话上执行一轮对话：跑 ReAct 图、首轮生成标题、用短会话记录用量并刷新会话。"""
         logger.info(
@@ -174,6 +175,7 @@ class ChatService:
             rag_top_k=self.rag_top_k,
             web_count=self.web_count,
             on_event=on_event,
+            on_delta=on_delta,
         )
         graph = await self.resolve_graph()
         logger.info("chat | 对话图就绪，开始执行")
