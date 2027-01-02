@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 from dotenv import dotenv_values
 from langchain_core.runnables import RunnableConfig
-from pydantic import BaseModel, ConfigDict, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy.engine import make_url
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -55,75 +55,119 @@ class Configuration(BaseModel):
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
-    app_name: str = "WeClone-RAG"
-    environment: Literal["dev", "test", "prod"] = "dev"
-    debug: bool = True
+    app_name: str = Field(default="WeClone-RAG", description="应用名称，用于接口文档与日志展示")
+    environment: Literal["dev", "test", "prod"] = Field(
+        default="dev", description="运行环境：dev / test / prod"
+    )
+    debug: bool = Field(default=True, description="是否开启调试模式")
 
-    database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/weclone_rag"
+    database_url: str = Field(
+        default="postgresql+asyncpg://postgres:postgres@localhost:5432/weclone_rag",
+        description="数据库连接串，支持 PostgreSQL（asyncpg）或 SQLite（aiosqlite）",
+    )
 
-    jwt_secret_key: SecretStr = SecretStr("")
-    jwt_algorithm: str = "HS256"
-    access_token_expire_minutes: int = 30
-    refresh_token_expire_days: int = 7
+    jwt_secret_key: SecretStr = Field(
+        default=SecretStr(""), description="JWT 签名密钥，生产环境务必换成随机字符串"
+    )
+    jwt_algorithm: str = Field(default="HS256", description="JWT 签名算法")
+    access_token_expire_minutes: int = Field(default=30, description="access token 有效期（分钟）")
+    refresh_token_expire_days: int = Field(default=7, description="refresh token 有效期（天）")
 
-    llm_provider: str = "tokenhub"
-    llm_model: str = "hy4-flash"
-    llm_base_url: str = "https://tokenhub.tencentcloudmaas.com/v1"
-    llm_api_key: SecretStr = SecretStr("")
-    llm_temperature: float = 0
+    llm_provider: str = Field(default="tokenhub", description="对话模型服务商")
+    llm_model: str = Field(default="hy4-flash", description="对话模型名称")
+    llm_base_url: str = Field(
+        default="https://tokenhub.tencentcloudmaas.com/v1",
+        description="对话模型接口地址，OpenAI 兼容协议",
+    )
+    llm_api_key: SecretStr = Field(default=SecretStr(""), description="对话模型 API Key")
+    llm_temperature: float = Field(default=0, description="对话采样温度，越低回答越稳定")
 
-    embedding_provider: str = "tokenhub"
-    embedding_model: str = "kinfra-text-embedding-0.6b"
-    embedding_base_url: str = "https://tokenhub.tencentcloudmaas.com/v1"
-    embedding_api_key: SecretStr = SecretStr("")
-    embedding_dimension: int = 1024
-    embedding_batch_size: int = 32
-    embedding_concurrency: int = 8
-    embedding_rpm: int = 280
-    embedding_tpm: int = 900_000
+    embedding_provider: str = Field(default="tokenhub", description="向量模型服务商")
+    embedding_model: str = Field(
+        default="kinfra-text-embedding-0.6b", description="向量模型名称"
+    )
+    embedding_base_url: str = Field(
+        default="https://tokenhub.tencentcloudmaas.com/v1",
+        description="向量接口地址，OpenAI 兼容协议",
+    )
+    embedding_api_key: SecretStr = Field(default=SecretStr(""), description="向量接口 API Key")
+    embedding_dimension: int = Field(
+        default=1024, description="向量维度，必须与模型输出维度一致"
+    )
+    embedding_batch_size: int = Field(default=32, description="单次向量请求的最大文本条数")
+    embedding_concurrency: int = Field(default=8, description="向量化时的并发请求数")
+    embedding_rpm: int = Field(default=280, description="向量接口每分钟请求次数上限")
+    embedding_tpm: int = Field(default=900_000, description="向量接口每分钟 token 数上限")
 
-    rerank_model: str = ""
-    rerank_base_url: str = ""
-    rerank_api_key: SecretStr = SecretStr("")
+    rerank_model: str = Field(default="", description="重排序模型名称，留空表示不启用")
+    rerank_base_url: str = Field(default="", description="重排序接口地址")
+    rerank_api_key: SecretStr = Field(default=SecretStr(""), description="重排序接口 API Key")
 
-    yuanbao_search_api_key: SecretStr = SecretStr("")
-    yuanbao_search_url: str = "https://api.wsa.cloud.tencent.com/SearchPro"
-    yuanbao_search_count: int = 5
+    yuanbao_search_api_key: SecretStr = Field(
+        default=SecretStr(""), description="腾讯元宝搜索 API Key"
+    )
+    yuanbao_search_url: str = Field(
+        default="https://api.wsa.cloud.tencent.com/SearchPro",
+        description="腾讯元宝搜索接口地址",
+    )
+    yuanbao_search_count: int = Field(default=5, description="每次联网搜索返回的结果条数")
 
-    lancedb_uri: str = "data/lancedb"
-    lancedb_table: str = "kb_chunks"
+    lancedb_uri: str = Field(
+        default="data/lancedb", description="LanceDB 向量库目录，相对路径按项目根目录解析"
+    )
+    lancedb_table: str = Field(default="kb_chunks", description="文章切片向量表名")
 
-    request_timeout: float = 60.0
-    max_retries: int = 2
-    llm_max_retries: int = 1
-    llm_circuit_breaker_failures: int = 5
-    llm_circuit_breaker_cooldown_seconds: float = 30.0
+    request_timeout: float = Field(default=60.0, description="单次 HTTP 请求超时（秒）")
+    max_retries: int = Field(default=2, description="普通 HTTP 请求失败后的重试次数")
+    llm_max_retries: int = Field(default=1, description="对话模型调用失败后的重试次数")
+    llm_circuit_breaker_failures: int = Field(
+        default=5, description="模型连续失败多少次后触发熔断"
+    )
+    llm_circuit_breaker_cooldown_seconds: float = Field(
+        default=30.0, description="熔断后暂停调用模型的时长（秒）"
+    )
 
-    chat_max_concurrent: int = 16
-    chat_queue_size: int = 80
-    chat_queue_timeout_seconds: float = 120.0
-    chat_user_max_concurrent: int = 1
-    chat_user_max_queued: int = 1
-    chat_queue_estimate_seconds: float = 15.0
-    chat_turn_timeout_seconds: float = 120.0
-    chat_tool_timeout_seconds: float = 30.0
-    chat_history_max_turns: int = 6
-    article_content_max_chars: int = 15000
+    chat_max_concurrent: int = Field(default=16, description="全局同时生成中的对话上限")
+    chat_queue_size: int = Field(default=80, description="全局排队等待的对话上限")
+    chat_queue_timeout_seconds: float = Field(
+        default=120.0, description="排队最长等待时间（秒），超时返回 queue_timeout"
+    )
+    chat_user_max_concurrent: int = Field(
+        default=1, description="单个用户同时生成中的对话上限"
+    )
+    chat_user_max_queued: int = Field(default=1, description="单个用户同时排队的对话上限")
+    chat_queue_estimate_seconds: float = Field(
+        default=15.0, description="估算每位排队者所需等待的秒数，用于提示预计等待时间"
+    )
+    chat_turn_timeout_seconds: float = Field(default=120.0, description="单轮对话生成的总超时（秒）")
+    chat_tool_timeout_seconds: float = Field(default=30.0, description="单次工具调用超时（秒）")
+    chat_history_max_turns: int = Field(default=6, description="携带给模型的历史对话轮数上限")
+    article_content_max_chars: int = Field(
+        default=15000, description="单篇文章注入提示词时的最大字符数"
+    )
 
-    rag_max_concurrent: int = 4
-    rag_worker_threads: int = 4
-    web_search_max_concurrent: int = 4
+    rag_max_concurrent: int = Field(default=4, description="同时执行的 RAG 检索上限")
+    rag_worker_threads: int = Field(default=4, description="RAG 检索专用线程池的线程数")
+    web_search_max_concurrent: int = Field(default=4, description="同时执行的联网搜索上限")
 
-    db_pool_size: int = 10
-    db_max_overflow: int = 10
-    db_pool_timeout: float = 30.0
-    db_pool_recycle: int = 1800
-    sqlite_busy_timeout_seconds: float = 30.0
+    db_pool_size: int = Field(default=10, description="数据库连接池的常驻连接数")
+    db_max_overflow: int = Field(default=10, description="连接池允许临时创建的额外连接数")
+    db_pool_timeout: float = Field(default=30.0, description="从连接池获取连接的等待超时（秒）")
+    db_pool_recycle: int = Field(default=1800, description="连接最大复用时长（秒），到期后重建连接")
+    sqlite_busy_timeout_seconds: float = Field(
+        default=30.0, description="SQLite 遇到写锁冲突时的等待超时（秒）"
+    )
 
-    stream_broker_max_streams: int = 300
-    stream_broker_retention_seconds: float = 300.0
+    stream_broker_max_streams: int = Field(
+        default=300, description="内存事件总线最多保留的流数量"
+    )
+    stream_broker_retention_seconds: float = Field(
+        default=300.0, description="已关闭流的事件保留时长（秒）"
+    )
 
-    startup_warmup: bool = True
+    startup_warmup: bool = Field(
+        default=True, description="启动时是否预热 LanceDB 表句柄与对话图 checkpoint"
+    )
 
     @field_validator("database_url")
     @classmethod
