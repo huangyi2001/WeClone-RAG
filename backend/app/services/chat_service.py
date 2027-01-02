@@ -16,7 +16,7 @@ from app.agents.graph import build_chat_graph
 from app.agents.state import ChatContext, EventCallback, ToolTrace
 from app.config import Configuration, get_configuration
 from app.core.chat_model import LLMError, TokenUsage, create_chat_model
-from app.core.checkpoint import CheckpointerError, get_postgres_checkpointer
+from app.core.checkpoint import CheckpointerError, get_checkpointer
 from app.core.exceptions import AppError, BadRequestError, NotFoundError
 from app.core.logging import logger
 from app.core.web_search import WebSearcher, YuanbaoSearchClient
@@ -301,8 +301,8 @@ class ChatService:
         return self._compiled_graph
 
     async def _resolve_checkpointer(self) -> BaseCheckpointSaver:
-        """返回注入的 checkpointer，未注入时使用 PostgreSQL 持久化实例。"""
+        """返回注入的 checkpointer，未注入时按 DATABASE_URL 使用对应的持久化实例。"""
         if self._checkpointer is not None:
             return self._checkpointer
-        manager = get_postgres_checkpointer(self.settings)
+        manager = get_checkpointer(self.settings)
         return await manager.get()

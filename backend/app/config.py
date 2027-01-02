@@ -18,12 +18,36 @@ from typing import Any, Literal
 
 from dotenv import dotenv_values
 from langchain_core.runnables import RunnableConfig
-from pydantic import BaseModel, ConfigDict, SecretStr
+from pydantic import BaseModel, ConfigDict, SecretStr, field_validator
+from sqlalchemy.engine import make_url
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = PROJECT_ROOT / ".env"
 
-__all__ = ["Configuration", "ENV_FILE", "PROJECT_ROOT", "get_configuration"]
+__all__ = [
+    "Configuration",
+    "ENV_FILE",
+    "PROJECT_ROOT",
+    "get_configuration",
+    "normalize_database_url",
+]
+
+
+def normalize_database_url(database_url: str) -> str:
+    """把 SQLite 相对文件路径补全为基于项目根目录的绝对路径，其他连接串原样返回。"""
+    try:
+        url = make_url(database_url)
+    except Exception:
+        return database_url
+    if url.get_backend_name() != "sqlite":
+        return database_url
+    database = url.database
+    if not database or database == ":memory:" or database.startswith("file:"):
+        return database_url
+    path = Path(database).expanduser()
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    return url.set(database=str(path)).render_as_string(hide_password=False)
 
 
 class Configuration(BaseModel):
@@ -68,6 +92,12 @@ class Configuration(BaseModel):
 
     request_timeout: float = 60.0
     max_retries: int = 2
+
+    @field_validator("database_url")
+    @classmethod
+    def _resolve_database_url(cls, value: str) -> str:
+        """规范化数据库连接串，让 SQLite 相对路径不依赖启动时的工作目录。"""
+        return normalize_database_url(value)
 
     @classmethod
     def from_env(cls, env_file: str | Path = ENV_FILE) -> "Configuration":

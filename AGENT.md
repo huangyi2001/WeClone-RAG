@@ -9,9 +9,9 @@ WeClone-RAG 是一个 Agent 对话项目：RAG 知识库 + 流式对话 + 用户
 ## 技术选型
 
 - 后端：FastAPI + SQLAlchemy 2.0 async + Alembic + Pydantic v2
-- Agent：LangGraph，checkpoint 用 AsyncPostgresSaver，运行期配置走 RunnableConfig
+- Agent：LangGraph，checkpoint 按 `DATABASE_URL` 使用 AsyncPostgresSaver / AsyncSqliteSaver，运行期配置走 RunnableConfig
 - 流式：内存事件总线 + SSE（`StreamBroker` 协议 + `InMemoryStreamBroker`，预留替换为 Redis Streams 的扩展位），producer 写事件、consumer 读事件并经 SSE 下发给前端
-- 存储：PostgreSQL（业务表、checkpoint、长期记忆，驱动 asyncpg）、LanceDB（本地向量库，目录 `LANCEDB_URI`，表 `kb_chunks` 与 `memories`）；当前流式事件不依赖 Redis
+- 存储：PostgreSQL 或 SQLite（业务表、checkpoint、长期记忆；SQLite 相对路径按项目根目录解析）、LanceDB（本地向量库，目录 `LANCEDB_URI`，表 `kb_chunks` 与 `memories`）；当前流式事件不依赖 Redis
 - 鉴权：JWT（PyJWT，HS256，access + refresh），密码 bcrypt 哈希，refresh token 按 jti 落库并轮换，依赖注入 `get_current_user`；登录免密，不传密码时按用户名自动补随机密码建号
 - 模型：腾讯云 TokenHub，OpenAI 兼容协议，base_url 统一为 `https://tokenhub.tencentmaas.com/v1`（国内站，主地址不可用时备用 `https://tokenhub.tencentmaas.cn/v1`）
   - 对话：`hy4-flash`（Hy4.1 flash，1M 上下文）
@@ -80,7 +80,7 @@ scripts/  docs/
 
 `ChatResponse`：`{thread_id, title, account, answer, style_prompt, tool_calls:[{name, arguments, success}], rag_hits, articles:[{title, time}], web_results:[{title, url, site, date, passage}], errors, token_usage:{prompt_tokens, completion_tokens, total_tokens}}`，`tool_calls` 按模型触发顺序记录本轮调用过的工具，`errors` 收集工具失败信息；流式 `done` 事件字段与 `ChatResponse` 一致。
 
-对话接口错误码：`account_required` 400（首轮缺公众号）、`account_mismatch` 400（续聊传入的公众号与当前会话不一致）、`conversation_not_found` 404（thread_id 不存在或不属于当前用户）、`checkpoint_unavailable` 503（PostgreSQL 短期记忆不可用）、`llm_error` 502。
+对话接口错误码：`account_required` 400（首轮缺公众号）、`account_mismatch` 400（续聊传入的公众号与当前会话不一致）、`conversation_not_found` 404（thread_id 不存在或不属于当前用户）、`checkpoint_unavailable` 503（短期记忆存储不可用）、`llm_error` 502。
 
 ## 代码风格
 

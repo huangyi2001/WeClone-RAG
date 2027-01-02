@@ -21,6 +21,8 @@ dependencies = [
     "langchain-openai",
     "langgraph",
     "langgraph-checkpoint-postgres",
+    "langgraph-checkpoint-sqlite",
+    "aiosqlite",
     "psycopg[binary]",
     "psycopg-pool",
     "httpx",
@@ -32,7 +34,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "aiosqlite"]
+test = ["pytest"]
 
 [project.scripts]
 weclone = "app.cli:main"
