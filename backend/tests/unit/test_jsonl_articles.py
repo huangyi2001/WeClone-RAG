@@ -59,7 +59,7 @@ def test_parse_jsonl_article_fields_and_body() -> None:
 
 
 def test_parse_markdown_body_keeps_one_line_per_chunk() -> None:
-    """校验正文沿用原来的一行一个 chunk，并丢弃标题行、作者行、注释行与分隔线后的评论区。"""
+    """校验正文沿用原来的一行一个 chunk，仅丢弃标题行、作者行与空行。"""
     article = parse_jsonl_article(
         _record(
             markdown=(
@@ -67,13 +67,10 @@ def test_parse_markdown_body_keeps_one_line_per_chunk() -> None:
                 "*原创 金不换 金渐成 2022年11月05日 21:42*\n\n"
                 "第一段正文\n\n"
                 "## 小标题保留\n"
-                "> 引用行丢弃\n"
+                "> 引用行保留\n"
                 "# 正文里的标题行也丢弃\n"
                 "*原创 金不换 金渐成 2022年11月06日 21:42*\n"
                 "第二段**很长**的正文，不做合并也不做长度切分。\n"
-                "\n---\n"
-                "> 评论区整段丢弃\n"
-                "评论第一行\n"
             )
         ),
         source="a.jsonl",
@@ -81,6 +78,7 @@ def test_parse_markdown_body_keeps_one_line_per_chunk() -> None:
     assert article.chunks == (
         "第一段正文",
         "## 小标题保留",
+        "> 引用行保留",
         "第二段**很长**的正文，不做合并也不做长度切分。",
     )
     assert article.content == "\n".join(article.chunks)
