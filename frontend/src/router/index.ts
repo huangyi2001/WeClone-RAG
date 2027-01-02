@@ -3,8 +3,20 @@ import { createRouter, createWebHistory } from 'vue-router'
 import ChatPage from '@/pages/ChatPage.vue'
 import { ensureSession } from '@/stores/auth'
 
+function resolveHistoryBase(): string {
+  const base = import.meta.env.BASE_URL
+  if (base.startsWith('/')) {
+    return base
+  }
+  try {
+    return new URL(base, window.location.href).pathname
+  } catch {
+    return '/'
+  }
+}
+
 const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHistory(resolveHistoryBase()),
   routes: [
     {
       path: '/',
