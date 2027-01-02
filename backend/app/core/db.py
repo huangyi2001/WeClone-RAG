@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
-from sqlalchemy import inspect, text
-from sqlalchemy.engine import make_url
+from sqlalchemy import event, inspect, text
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import get_configuration
@@ -28,12 +29,50 @@ def _prepare_sqlite_path(database_url: str) -> None:
     Path(database).expanduser().parent.mkdir(parents=True, exist_ok=True)
 
 
+def _is_file_sqlite(url: URL) -> bool:
+    """判断连接串是否指向 SQLite 文件数据库（内存库不适用连接池参数）。"""
+    if url.get_backend_name() != "sqlite":
+        return False
+    database = url.database
+    return bool(database) and database != ":memory:" and not database.startswith("file:")
+
+
+def _enable_sqlite_pragmas(engine: AsyncEngine, busy_timeout_seconds: float) -> None:
+    """为 SQLite 文件库连接开启 WAL、忙等待与普通同步模式，提升并发读写稳定性。"""
+    busy_ms = int(max(1.0, busy_timeout_seconds) * 1000)
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _set_pragmas(dbapi_connection: Any, _connection_record: Any) -> None:
+        """新连接建立时设置 SQLite PRAGMA。"""
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute(f"PRAGMA busy_timeout={busy_ms}")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+        finally:
+            cursor.close()
+
+
 @lru_cache(maxsize=1)
 def get_engine() -> AsyncEngine:
-    """创建并缓存进程级异步数据库引擎。"""
+    """创建并缓存进程级异步数据库引擎，按配置设置连接池与 SQLite 并发参数。"""
     settings = get_configuration()
     _prepare_sqlite_path(settings.database_url)
-    return create_async_engine(settings.database_url, echo=False, pool_pre_ping=True)
+    url = make_url(settings.database_url)
+    options: dict[str, Any] = {"echo": False, "pool_pre_ping": True}
+    if _is_file_sqlite(url) or url.get_backend_name() != "sqlite":
+        options.update(
+            pool_size=max(1, settings.db_pool_size),
+            max_overflow=max(0, settings.db_max_overflow),
+            pool_timeout=max(1.0, settings.db_pool_timeout),
+            pool_recycle=max(0, settings.db_pool_recycle),
+        )
+    if url.get_backend_name() == "sqlite":
+        options["connect_args"] = {"timeout": max(1.0, settings.sqlite_busy_timeout_seconds)}
+    engine = create_async_engine(settings.database_url, **options)
+    if _is_file_sqlite(url):
+        _enable_sqlite_pragmas(engine, settings.sqlite_busy_timeout_seconds)
+    return engine
 
 
 @lru_cache(maxsize=1)
