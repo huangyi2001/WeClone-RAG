@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeVar
@@ -17,12 +18,14 @@ from pydantic import BaseModel, ValidationError
 from app.config import Configuration, get_configuration
 
 __all__ = [
+    "CircuitBreaker",
     "LLMError",
     "STRUCTURED_OUTPUT_METHOD",
     "StructuredOutputError",
     "TokenUsage",
     "create_chat_model",
     "extract_token_usage",
+    "get_circuit_breaker",
     "invoke_message",
     "invoke_structured",
     "invoke_text",
@@ -39,6 +42,64 @@ class LLMError(RuntimeError):
 
 class StructuredOutputError(LLMError):
     """结构化输出解析或 Pydantic 校验失败。"""
+
+
+class CircuitBreaker:
+    """简单熔断器：连续上游失败达到阈值后在冷却期内快速失败。"""
+
+    def __init__(
+        self,
+        *,
+        failure_threshold: int = 5,
+        cooldown_seconds: float = 30.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """保存失败阈值、冷却时长与时钟注入（便于测试）。"""
+        self.failure_threshold = max(1, int(failure_threshold))
+        self.cooldown_seconds = max(0.0, float(cooldown_seconds))
+        self._clock = clock
+        self._failures = 0
+        self._opened_at = 0.0
+
+    def allow(self) -> bool:
+        """判断是否允许调用上游模型：未达阈值或冷却期结束后的探测请求放行。"""
+        if self._failures < self.failure_threshold:
+            return True
+        return self._clock() - self._opened_at >= self.cooldown_seconds
+
+    def record_success(self) -> None:
+        """记录一次成功调用并清零连续失败计数。"""
+        self._failures = 0
+        self._opened_at = 0.0
+
+    def record_failure(self) -> None:
+        """记录一次上游失败，达到阈值时开始计算冷却时间。"""
+        self._failures += 1
+        if self._failures >= self.failure_threshold:
+            self._opened_at = self._clock()
+
+
+_BREAKER: CircuitBreaker | None = None
+_BREAKER_KEY: tuple[int, float] | None = None
+
+
+def get_circuit_breaker(settings: Configuration | None = None) -> CircuitBreaker:
+    """按配置返回进程级熔断器，阈值变化时重建。"""
+    global _BREAKER, _BREAKER_KEY
+    settings = settings or get_configuration()
+    key = (settings.llm_circuit_breaker_failures, settings.llm_circuit_breaker_cooldown_seconds)
+    if _BREAKER is None or _BREAKER_KEY != key:
+        _BREAKER = CircuitBreaker(failure_threshold=key[0], cooldown_seconds=key[1])
+        _BREAKER_KEY = key
+    return _BREAKER
+
+
+def _breaker_allows() -> CircuitBreaker:
+    """检查熔断器状态，熔断期间直接抛出 LLMError 快速失败。"""
+    breaker = get_circuit_breaker()
+    if not breaker.allow():
+        raise LLMError("对话模型服务暂时不可用，请稍后重试")
+    return breaker
 
 
 @dataclass(slots=True)
@@ -102,17 +163,20 @@ def create_chat_model(settings: Configuration | None = None) -> ChatOpenAI:
         api_key=api_key,
         temperature=settings.llm_temperature,
         timeout=settings.request_timeout,
-        max_retries=settings.max_retries,
+        max_retries=settings.llm_max_retries,
         stream_usage=True,
     )
 
 
 async def invoke_text(model: BaseChatModel, messages: Sequence[BaseMessage]) -> str:
-    """调用 ChatOpenAI 等聊天模型并返回文本回复，鉴权失败时提示检查配置。"""
+    """调用 ChatOpenAI 等聊天模型并返回文本回复，熔断或鉴权失败时给出明确提示。"""
+    breaker = _breaker_allows()
     try:
         response = await model.ainvoke(messages)
     except OpenAIError as exc:
+        breaker.record_failure()
         raise _translate_openai_error(exc) from exc
+    breaker.record_success()
     return _message_text(response)
 
 
@@ -121,10 +185,13 @@ async def invoke_message(
     messages: Sequence[BaseMessage],
 ) -> AIMessage:
     """调用绑定了工具的模型并返回完整 AIMessage（可能包含 tool_calls 或最终文本）。"""
+    breaker = _breaker_allows()
     try:
         response = await model.ainvoke(messages)
     except OpenAIError as exc:
+        breaker.record_failure()
         raise _translate_openai_error(exc) from exc
+    breaker.record_success()
     if not isinstance(response, AIMessage):
         raise LLMError(f"对话模型返回了非 AI 消息: {type(response).__name__}")
     return response
@@ -136,6 +203,7 @@ async def stream_message(
     on_delta: Callable[[str], Awaitable[None]] | None = None,
 ) -> AIMessage:
     """流式调用模型并累积完整响应，同时把文本增量逐段回调给调用方。"""
+    breaker = _breaker_allows()
     full: AIMessageChunk | None = None
     try:
         async for chunk in model.astream(messages):
@@ -147,7 +215,9 @@ async def stream_message(
                 if text:
                     await on_delta(text)
     except OpenAIError as exc:
+        breaker.record_failure()
         raise _translate_openai_error(exc) from exc
+    breaker.record_success()
     if full is None:
         raise LLMError("对话模型未返回内容")
     return full
@@ -161,15 +231,18 @@ async def invoke_structured(
     method: str = STRUCTURED_OUTPUT_METHOD,
 ) -> ModelT:
     """通过 model.with_structured_output 调用模型并按 Pydantic 模型返回结构化结果。"""
+    breaker = _breaker_allows()
     try:
         runnable = model.with_structured_output(schema, method=method)
         result = await runnable.ainvoke(messages)
     except OpenAIError as exc:
+        breaker.record_failure()
         raise _translate_openai_error(exc) from exc
     except (OutputParserException, ValidationError) as exc:
         raise StructuredOutputError(
             f"结构化输出解析失败（{schema.__name__}）: {exc}"
         ) from exc
+    breaker.record_success()
     if isinstance(result, schema):
         return result
     try:

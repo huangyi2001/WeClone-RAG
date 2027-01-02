@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -156,7 +157,39 @@ class ChatService:
         on_event: EventCallback | None = None,
         on_delta: DeltaCallback | None = None,
     ) -> ChatResult:
-        """在指定会话上执行一轮对话：跑 ReAct 图、首轮生成标题、用短会话记录用量并刷新会话。"""
+        """在指定会话上执行一轮对话并限制整轮耗时，超时返回 504 turn_timeout。"""
+        timeout = max(1.0, float(self.settings.chat_turn_timeout_seconds))
+        try:
+            return await asyncio.wait_for(
+                self._execute_conversation(
+                    thread_id=thread_id,
+                    user_id=user_id,
+                    account=account,
+                    is_new=is_new,
+                    text=text,
+                    initial_title=initial_title,
+                    on_event=on_event,
+                    on_delta=on_delta,
+                ),
+                timeout=timeout,
+            )
+        except asyncio.TimeoutError as exc:
+            logger.warning("chat | 生成超时 thread_id={}，限制 {} 秒", thread_id, timeout)
+            raise AppError("生成超时，请稍后重试", code="turn_timeout", status_code=504) from exc
+
+    async def _execute_conversation(
+        self,
+        *,
+        thread_id: str,
+        user_id: uuid.UUID,
+        account: str,
+        is_new: bool,
+        text: str,
+        initial_title: str = "",
+        on_event: EventCallback | None = None,
+        on_delta: DeltaCallback | None = None,
+    ) -> ChatResult:
+        """执行一轮对话的完整流程：跑 ReAct 图、首轮生成标题、用短会话记录用量并刷新会话。"""
         logger.info(
             "chat | {}会话 thread_id={}，公众号={}",
             "新建" if is_new else "续聊",
