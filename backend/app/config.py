@@ -95,6 +95,35 @@ class Configuration(BaseModel):
 
     request_timeout: float = 60.0
     max_retries: int = 2
+    llm_max_retries: int = 1
+    llm_circuit_breaker_failures: int = 5
+    llm_circuit_breaker_cooldown_seconds: float = 30.0
+
+    chat_max_concurrent: int = 16
+    chat_queue_size: int = 80
+    chat_queue_timeout_seconds: float = 120.0
+    chat_user_max_concurrent: int = 1
+    chat_user_max_queued: int = 1
+    chat_queue_estimate_seconds: float = 15.0
+    chat_turn_timeout_seconds: float = 120.0
+    chat_tool_timeout_seconds: float = 30.0
+    chat_history_max_turns: int = 6
+    article_content_max_chars: int = 15000
+
+    rag_max_concurrent: int = 4
+    rag_worker_threads: int = 4
+    web_search_max_concurrent: int = 4
+
+    db_pool_size: int = 10
+    db_max_overflow: int = 10
+    db_pool_timeout: float = 30.0
+    db_pool_recycle: int = 1800
+    sqlite_busy_timeout_seconds: float = 30.0
+
+    stream_broker_max_streams: int = 300
+    stream_broker_retention_seconds: float = 300.0
+
+    startup_warmup: bool = True
 
     @field_validator("database_url")
     @classmethod
