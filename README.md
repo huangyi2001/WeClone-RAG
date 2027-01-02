@@ -29,7 +29,7 @@
 1. 安装后端依赖（项目根目录执行）：
 
    ```bash
-   pip install -e ".[test]"
+   pip install -r requirments.txt
    ```
 
 2. 初始化数据表（ORM 表与 LangGraph checkpoint 表，已存在则跳过）：

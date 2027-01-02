@@ -6,7 +6,7 @@
     python3 -m app.cli help
 
 项目根目录（根目录 ``app`` 链接到 ``backend/app``）与 ``backend`` 目录下均可直接执行；
-也可以用 ``PYTHONPATH=backend python3 -m app.cli ...``，安装项目后可用 ``weclone``。
+也可以用 ``PYTHONPATH=backend python3 -m app.cli ...``。
 """
 
 from __future__ import annotations
@@ -31,6 +31,6 @@ from app.cli import (
 
 
 def main() -> None:
-    """命令行入口，供 ``python -m app.cli`` 与 ``weclone`` 调用。"""
+    """命令行入口，供 ``python -m app.cli`` 调用。"""
     setup_logging()
     cli()
